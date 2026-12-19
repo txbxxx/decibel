@@ -13,5 +13,10 @@ swiftc -O -parse-as-library -target arm64-apple-macosx14.2 -sdk "$SDK" \
 cp Info.plist "$APP/Contents/Info.plist"
 mkdir -p "$APP/Contents/Resources"
 if [ -f AppIcon.icns ]; then cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# Prefer a stable local signing identity so TCC grants survive rebuilds; fall back to ad-hoc.
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "Decibel Local Signing"; then
+  codesign --force --sign "Decibel Local Signing" "$APP" >/dev/null 2>&1 || true
+else
+  codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+fi
 echo "built $APP"

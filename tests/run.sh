@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+SDK=$(xcrun --show-sdk-path)
+clang -fobjc-arc -mmacosx-version-min=14.2 -isysroot "$SDK" \
+  tests/engine_tests.m -o build/decibel-tests \
+  -framework CoreAudio -framework AudioToolbox -framework AppKit -framework Foundation
+./build/decibel-tests

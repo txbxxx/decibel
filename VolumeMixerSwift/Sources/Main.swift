@@ -179,6 +179,20 @@ final class Store: ObservableObject {
         }
     }
 
+    func activate(_ app: AppItem) {
+        if let ra = NSRunningApplication(processIdentifier: app.pid) {
+            ra.activate(options: [.activateAllWindows])
+            return
+        }
+        // helper process representative: activate the owning .app bundle instead
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard proc_pidpath(app.pid, &buf, UInt32(buf.count)) > 0 else { return }
+        let path = String(cString: buf)
+        guard let r = path.range(of: ".app/") else { return }
+        let appURL = URL(fileURLWithPath: String(path[..<r.lowerBound]) + ".app")
+        NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
     func media(_ cmd: Int32) {
         // Posting media keys requires Accessibility permission; without it the events are dropped silently.
         if !AXIsProcessTrusted() {
@@ -235,6 +249,15 @@ struct PanelView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("排序方式")
+                Button { NSApp.terminate(nil) } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("退出分贝")
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -441,15 +464,23 @@ struct AppRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            iconView
-                .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Button { store.activate(app) } label: {
+                iconView
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("切换到 \(app.name)")
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(app.name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .opacity(app.muted ? 0.5 : 1)
+                    Button { store.activate(app) } label: {
+                        Text(app.name)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                            .opacity(app.muted ? 0.5 : 1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换到 \(app.name)")
                     Spacer(minLength: 0)
                     Text(app.muted ? "已静音" : "\(Int((app.volume * 100).rounded()))%")
                         .font(.system(size: 11))
