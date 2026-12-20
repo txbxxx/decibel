@@ -52,6 +52,7 @@ final class Store: ObservableObject {
     @Published var showOutputs: Bool = false
     @Published var nowPlaying: AppItem?
     @Published var axTrusted: Bool = AXIsProcessTrusted()
+    @Published var btBattery: [String: Int] = [:]
     private var usage: [String: Int] = (UserDefaults.standard.dictionary(forKey: "usage") as? [String: Int]) ?? [:]
     private var lastPlayed: [String: Double] = (UserDefaults.standard.dictionary(forKey: "lastPlayed") as? [String: Double]) ?? [:]
     private var timer: Timer?
@@ -62,6 +63,7 @@ final class Store: ObservableObject {
         vm_request_permission()
         refresh()
         refreshOutputs()
+        refreshBattery()
         let t = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -134,7 +136,16 @@ final class Store: ObservableObject {
             else if let ic = ownerAppIcon(a.pid) { fresh[a.pid] = ic }
         }
         if Set(fresh.keys) != Set(icons.keys) { icons = fresh }
-        if now - outputsFetchedAt > 3 { refreshOutputs() }
+        if now - outputsFetchedAt > 3 { refreshOutputs(); refreshBattery() }
+    }
+
+    func refreshBattery() {
+        var m: [String: Int] = [:]
+        for d in outputs {
+            let b = Int(vm_bt_battery(d.name))
+            if b >= 0 { m[d.name] = b }
+        }
+        if btBattery != m { btBattery = m }
     }
 
     func setVolume(_ pid: Int32, _ v: Double) {
@@ -303,7 +314,7 @@ struct PanelView: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("输出设备")
+                            Text(store.btBattery[store.output].map { "输出设备 · 电量 \($0)%" } ?? "输出设备")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
@@ -331,6 +342,12 @@ struct PanelView: View {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
+                                    if let b = store.btBattery[d.name] {
+                                        Text("\(b)%")
+                                            .font(.system(size: 10.5))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if d.current {
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 10, weight: .semibold))
@@ -462,6 +479,10 @@ struct AppRow: View {
     @ObservedObject var store: Store
     let showDivider: Bool
 
+    private var deviceName: String {
+        store.outputs.first(where: { $0.uid == app.device })?.name ?? "自定义设备"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Button { store.activate(app) } label: {
@@ -524,7 +545,17 @@ struct AppRow: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .foregroundStyle(app.device.isEmpty ? Color.secondary : Color.accentColor)
-                    .help(app.device.isEmpty ? "输出：跟随系统" : "输出：\(store.outputs.first(where: { $0.uid == app.device })?.name ?? "自定义设备")")
+                    .help(app.device.isEmpty ? "输出：跟随系统" : "输出：\(deviceName)")
+                }
+                if !app.device.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "airplayaudio")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("输出：\(deviceName)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.accentColor)
                 }
             }
         }

@@ -10,6 +10,9 @@
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <IOBluetooth/IOBluetooth.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #import "engine.h"
 #include <pthread.h>
 #include <stdlib.h>
@@ -926,6 +929,34 @@ static int deviceHasOutput(AudioDeviceID dev) {
     }
     free(bl);
     return ok;
+}
+
+// IOBluetoothDevice exposes battery through private accessors; missing accessor or 0 means unknown.
+static int vm_pick_battery(int single, int left, int right, int combined) {
+    if (single > 0) return single;
+    if (left > 0 && right > 0) return (left + right) / 2;
+    if (left > 0) return left;
+    if (right > 0) return right;
+    return combined > 0 ? combined : -1;
+}
+
+static int vm_bt_byte(id dev, const char *selName) {
+    SEL s = NSSelectorFromString([NSString stringWithUTF8String:selName]);
+    if (![dev respondsToSelector:s]) return -1;
+    Method m = class_getInstanceMethod(object_getClass(dev), s);
+    if (!m || method_getTypeEncoding(m)[0] != 'C') return -1;
+    return ((unsigned char (*)(id, SEL))objc_msgSend)(dev, s);
+}
+
+int vm_bt_battery(const char *name) {
+    if (!name || !*name) return -1;
+    NSString *want = [NSString stringWithUTF8String:name];
+    for (IOBluetoothDevice *d in [IOBluetoothDevice pairedDevices]) {
+        if (![d isConnected] || ![[d name] isEqualToString:want]) continue;
+        return vm_pick_battery(vm_bt_byte(d, "batteryPercentSingle"), vm_bt_byte(d, "batteryPercentLeft"),
+                               vm_bt_byte(d, "batteryPercentRight"), vm_bt_byte(d, "batteryPercentCombined"));
+    }
+    return -1;
 }
 
 char *vm_outputs_json(void) {

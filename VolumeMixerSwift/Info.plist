@@ -14,6 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>14.2</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAudioCaptureUsageDescription</key><string>需要捕获系统音频，才能单独调节每个应用的音量。</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>需要读取蓝牙耳机的电量并显示在面板里。</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>

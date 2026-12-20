@@ -183,6 +183,16 @@ int main(void) {
         CHECK(vm_set_output("") != 0);
         CHECK(vm_set_output("___no_such_device___") != 0);
 
+        // --- Bluetooth battery selection (pure logic)
+        CHECK(vm_pick_battery(30, 0, 0, 0) == 30);
+        CHECK(vm_pick_battery(0, 80, 61, 40) == 70);
+        CHECK(vm_pick_battery(0, 55, 0, 0) == 55);
+        CHECK(vm_pick_battery(0, 0, 42, 0) == 42);
+        CHECK(vm_pick_battery(0, 0, 0, 0) == -1);
+        CHECK(vm_bt_battery(NULL) == -1);
+        CHECK(vm_bt_battery("") == -1);
+        CHECK(vm_bt_battery("___no_such_bluetooth_device___") == -1);
+
         // --- permission API must return a known value and never crash
         int perm = vm_permission_status();
         CHECK(perm == -1 || perm == 0 || perm == 1 || perm == 2);

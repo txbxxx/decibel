@@ -8,7 +8,7 @@ clang -fobjc-arc -mmacosx-version-min=14.2 -isysroot "$SDK" -c Sources/engine.m 
 swiftc -O -parse-as-library -target arm64-apple-macosx14.2 -sdk "$SDK" \
   -import-objc-header Sources/engine.h \
   Sources/Main.swift build/engine.o \
-  -framework SwiftUI -framework AppKit -framework CoreAudio -framework AudioToolbox -framework Foundation \
+  -framework SwiftUI -framework AppKit -framework CoreAudio -framework AudioToolbox -framework Foundation -framework IOBluetooth \
   -o "$APP/Contents/MacOS/VolumeMixer"
 cp Info.plist "$APP/Contents/Info.plist"
 mkdir -p "$APP/Contents/Resources"
