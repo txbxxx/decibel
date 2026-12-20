@@ -26,6 +26,7 @@ int vm_set_output(const char *uid); // switch default output device, 0 on succes
 int vm_media_command(int cmd); // 0 play/pause, 1 next, 2 previous
 void vm_set_app_device(int32_t pid, const char *uid); // route this app's audio to an output device UID ("" = system default)
 int vm_bt_battery(const char *name); // Bluetooth device battery 0..100, -1 if unknown/not connected
+char *vm_bt_devices_json(void); // malloc'd JSON array of connected paired Bluetooth devices: [{"name","type","battery"}]
 
 
 // System audio capture permission (TCC "kTCCServiceAudioCapture"): 0 granted, 1 denied, -1 unknown.

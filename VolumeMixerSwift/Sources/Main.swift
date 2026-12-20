@@ -20,6 +20,12 @@ struct Snapshot: Decodable {
     let apps: [AppItem]
 }
 
+struct BTDevice: Decodable, Equatable {
+    let name: String
+    let type: String
+    let battery: Int
+}
+
 struct OutputDevice: Decodable, Identifiable {
     let uid: String
     let name: String
@@ -53,6 +59,13 @@ final class Store: ObservableObject {
     @Published var nowPlaying: AppItem?
     @Published var axTrusted: Bool = AXIsProcessTrusted()
     @Published var btBattery: [String: Int] = [:]
+    @Published var btDevices: [BTDevice] = []
+    var onBTConnected: ((BTDevice) -> Void)?
+    private var btKnown: Set<String>?
+    private var btFetchedAt: Double = 0
+    private var btBatteryFetchedAt: Double = 0
+    private var btFetching = false
+    private var btRetries: [String: Int] = [:]
     private var usage: [String: Int] = (UserDefaults.standard.dictionary(forKey: "usage") as? [String: Int]) ?? [:]
     private var lastPlayed: [String: Double] = (UserDefaults.standard.dictionary(forKey: "lastPlayed") as? [String: Double]) ?? [:]
     private var timer: Timer?
@@ -63,7 +76,7 @@ final class Store: ObservableObject {
         vm_request_permission()
         refresh()
         refreshOutputs()
-        refreshBattery()
+        refreshBT()
         let t = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -136,16 +149,57 @@ final class Store: ObservableObject {
             else if let ic = ownerAppIcon(a.pid) { fresh[a.pid] = ic }
         }
         if Set(fresh.keys) != Set(icons.keys) { icons = fresh }
-        if now - outputsFetchedAt > 3 { refreshOutputs(); refreshBattery() }
+        if now - outputsFetchedAt > 3 { refreshOutputs() }
+        if now - btFetchedAt > 1 { refreshBT() }
     }
 
-    func refreshBattery() {
-        var m: [String: Int] = [:]
-        for d in outputs {
-            let b = Int(vm_bt_battery(d.name))
-            if b >= 0 { m[d.name] = b }
+    func refreshBT() {
+        btFetchedAt = Date().timeIntervalSince1970
+        guard let c = vm_bt_devices_json() else { return }
+        defer { vm_free(c) }
+        guard let raw = try? JSONDecoder().decode([BTDevice].self, from: Data(String(cString: c).utf8)) else { return }
+        // In-process battery goes stale (stays 0 after a reconnect), so live values come from a short-lived child process.
+        let list = raw.map { BTDevice(name: $0.name, type: $0.type, battery: btBattery[$0.name] ?? -1) }
+        if btDevices != list { btDevices = list }
+        let names = Set(list.map { $0.name })
+        if let known = btKnown {
+            for d in list where !known.contains(d.name) {
+                btRetries[d.name] = 0
+                onBTConnected?(d)
+            }
         }
-        if btBattery != m { btBattery = m }
+        btKnown = names
+        let pending = raw.contains { btBattery[$0.name] == nil && (btRetries[$0.name] ?? 0) < 4 }
+        if Date().timeIntervalSince1970 - btBatteryFetchedAt > (pending ? 2 : 15) { fetchBTBattery() }
+    }
+
+    private func fetchBTBattery() {
+        guard !btFetching, let exe = Bundle.main.executableURL else { return }
+        btFetching = true
+        btBatteryFetchedAt = Date().timeIntervalSince1970
+        DispatchQueue.global(qos: .utility).async {
+            let p = Process()
+            p.executableURL = exe
+            p.arguments = ["--bt-json"]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = FileHandle.nullDevice
+            let out = (try? p.run()) != nil ? pipe.fileHandleForReading.readDataToEndOfFile() : Data()
+            if p.isRunning { p.waitUntilExit() }
+            let list = (try? JSONDecoder().decode([BTDevice].self, from: out)) ?? []
+            DispatchQueue.main.async {
+                var m: [String: Int] = [:]
+                for d in list where d.battery >= 0 { m[d.name] = d.battery }
+                if self.btBattery != m { self.btBattery = m }
+                for d in self.btDevices {
+                    if m[d.name] == nil { self.btRetries[d.name, default: 0] += 1 } else { self.btRetries[d.name] = 0 }
+                }
+                self.btFetching = false
+                // Pull freshly fetched battery into the published device list for the panel and toast.
+                let merged = self.btDevices.map { BTDevice(name: $0.name, type: $0.type, battery: m[$0.name] ?? -1) }
+                if self.btDevices != merged { self.btDevices = merged }
+            }
+        }
     }
 
     func setVolume(_ pid: Int32, _ v: Double) {
@@ -582,9 +636,78 @@ struct AppRow: View {
     }
 }
 
+struct BTToastView: View {
+    @ObservedObject var store: Store
+    let device: BTDevice
+    // Battery is often reported a moment after connect; observe the polled list so the toast fills it in.
+    private var cur: BTDevice { store.btDevices.first(where: { $0.name == device.name }) ?? device }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: cur.type.contains("音箱") ? "hifispeaker.fill" : "headphones")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 32, height: 32)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(cur.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text("已连接 · \(cur.type)" + (cur.battery >= 0 ? " · 电量 \(cur.battery)%" : ""))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: 280)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+    }
+}
+
+// Connection toast sits below the menu bar without stealing focus; transient NSPanel avoids notification permissions.
+final class BTToastController {
+    private var panel: NSPanel?
+    private var hideWork: DispatchWorkItem?
+
+    func show(_ device: BTDevice, store: Store) {
+        let w: CGFloat = 280, h: CGFloat = 56
+        if panel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.level = .statusBar
+            p.ignoresMouseEvents = true
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            panel = p
+        }
+        guard let p = panel else { return }
+        p.contentView = NSHostingView(rootView: BTToastView(store: store, device: device))
+        p.setContentSize(NSSize(width: w, height: h))
+        if let f = NSScreen.main?.visibleFrame {
+            p.setFrameOrigin(NSPoint(x: f.maxX - w - 12, y: f.maxY - h - 12))
+        }
+        p.orderFrontRegardless()
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.panel?.orderOut(nil) }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+    }
+}
+
 @main
 struct VolumeMixerMain {
     static func main() {
+        if CommandLine.arguments.contains("--bt-json") {
+            if let c = vm_bt_devices_json() { print(String(cString: c)); vm_free(c) }
+            exit(0)
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -597,6 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
     let popover = NSPopover()
     let store = Store()
+    let btToast = BTToastController()
     var monitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -611,6 +735,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         popover.behavior = .transient
         popover.animates = true
+        store.onBTConnected = { [weak self] dev in
+            guard let self else { return }
+            self.btToast.show(dev, store: self.store)
+        }
         let hosting = NSHostingController(rootView: PanelView(store: store))
         hosting.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hosting

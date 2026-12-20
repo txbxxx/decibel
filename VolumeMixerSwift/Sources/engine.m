@@ -959,6 +959,38 @@ int vm_bt_battery(const char *name) {
     return -1;
 }
 
+static const char *vm_bt_type_label(BluetoothDeviceClassMajor major, BluetoothDeviceClassMinor minor) {
+    if (major == kBluetoothDeviceClassMajorAudio) {
+        switch (minor) {
+            case kBluetoothDeviceClassMinorAudioHeadset:
+            case kBluetoothDeviceClassMinorAudioHandsFree:
+            case kBluetoothDeviceClassMinorAudioHeadphones: return "蓝牙耳机";
+            case kBluetoothDeviceClassMinorAudioLoudspeaker:
+            case kBluetoothDeviceClassMinorAudioHiFi:
+            case kBluetoothDeviceClassMinorAudioPortable: return "蓝牙音箱";
+            default: return "蓝牙音频设备";
+        }
+    }
+    return "蓝牙设备";
+}
+
+char *vm_bt_devices_json(void) {
+    NSMutableArray *arr = [NSMutableArray array];
+    for (IOBluetoothDevice *d in [IOBluetoothDevice pairedDevices]) {
+        if (![d isConnected]) continue;
+        NSString *name = [d name];
+        if (name.length == 0) continue;
+        int batt = vm_pick_battery(vm_bt_byte(d, "batteryPercentSingle"), vm_bt_byte(d, "batteryPercentLeft"),
+                                   vm_bt_byte(d, "batteryPercentRight"), vm_bt_byte(d, "batteryPercentCombined"));
+        [arr addObject:@{ @"name": name,
+                          @"type": [NSString stringWithUTF8String:vm_bt_type_label([d deviceClassMajor], [d deviceClassMinor])],
+                          @"battery": @(batt) }];
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+    if (!data) return strdup("[]");
+    return strndup((const char *)data.bytes, data.length);
+}
+
 char *vm_outputs_json(void) {
     size_t cap = 8192;
     char *buf = (char *)malloc(cap);

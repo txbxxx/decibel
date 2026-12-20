@@ -192,6 +192,16 @@ int main(void) {
         CHECK(vm_bt_battery(NULL) == -1);
         CHECK(vm_bt_battery("") == -1);
         CHECK(vm_bt_battery("___no_such_bluetooth_device___") == -1);
+        CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioHeadset), "蓝牙耳机") == 0);
+        CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioHeadphones), "蓝牙耳机") == 0);
+        CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioLoudspeaker), "蓝牙音箱") == 0);
+        CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioUnclassified), "蓝牙音频设备") == 0);
+        CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorPeripheral, kBluetoothDeviceClassMinorPeripheral1Keyboard), "蓝牙设备") == 0);
+        char *bts = vm_bt_devices_json();
+        CHECK(bts != NULL);
+        id btarr = bts ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bts length:strlen(bts)] options:0 error:&err] : nil;
+        CHECK([btarr isKindOfClass:[NSArray class]]);
+        vm_free(bts);
 
         // --- permission API must return a known value and never crash
         int perm = vm_permission_status();
