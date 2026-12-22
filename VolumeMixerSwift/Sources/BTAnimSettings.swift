@@ -2,6 +2,22 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+// 样式卡片里的实时动效预览
+struct StylePreview: View {
+    let style: BTAnimStyle
+    let assetID: String?
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let elapsed = ctx.date.timeIntervalSince(start)
+            BTConnectArt(style: style, type: "蓝牙耳机", t: min(elapsed / 1.6, 1), elapsed: elapsed, assetID: assetID)
+                .frame(width: 64, height: 64)
+                .clipped()
+        }
+    }
+}
+
 // Pick a remembered device on the left, then configure its connection animation on the right.
 struct BTAnimSettingsView: View {
     @ObservedObject var store: Store
@@ -9,6 +25,7 @@ struct BTAnimSettingsView: View {
     @State private var selected: String = ""
     @State private var newName: String = ""
     @State private var status: String = ""
+    @State private var previewStart = Date()
 
     init(store: Store) {
         self.store = store
@@ -28,7 +45,7 @@ struct BTAnimSettingsView: View {
                 Divider()
                 configPane
             }
-            .frame(height: 250)
+            .frame(height: 450)
 
             HStack(spacing: 6) {
                 TextField("手动添加设备名", text: $newName)
@@ -63,7 +80,7 @@ struct BTAnimSettingsView: View {
             }
         }
         .padding(16)
-        .frame(width: 460)
+        .frame(width: 540)
         .onAppear { config = store.animConfig }
         .onChange(of: store.animConfig) { _, new in config = new }
     }
@@ -108,37 +125,62 @@ struct BTAnimSettingsView: View {
     private var configPane: some View {
         if !selected.isEmpty {
             let name = selected
-            VStack(alignment: .leading, spacing: 8) {
+            let cur = config.devices[name] ?? BTDeviceConfig()
+            VStack(alignment: .leading, spacing: 10) {
                 Text(name).font(.system(size: 12.5, weight: .bold)).lineLimit(1)
-                Picker("动画样式", selection: Binding(
-                    get: { config.devices[name]?.style ?? .cat },
-                    set: { v in update(name) { $0.style = v } }
-                )) {
-                    Text("自定义（上传）").tag(BTAnimStyle.custom)
-                    Text("图标脉冲").tag(BTAnimStyle.symbol)
-                    Text("小猫").tag(BTAnimStyle.cat)
-                    Text("小狗").tag(BTAnimStyle.dog)
-                    Text("不弹窗").tag(BTAnimStyle.none)
+
+                // 弹窗实际外观预览
+                ZStack {
+                    if cur.style == .none {
+                        Text("该设备连接时不弹窗")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        BTConnectAnimationView(device: BTDevice(name: name, type: "蓝牙耳机", battery: 50),
+                                               config: cur, start: previewStart)
+                            .frame(width: 300, height: 124)
+                    }
                 }
-                .font(.system(size: 11))
-                .frame(width: 220)
+                .frame(width: 300, height: 124)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Text("动画样式").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    ForEach([BTAnimStyle.custom, .symbol, .cat, .dog], id: \.self) { s in
+                        styleCard(s, name: name)
+                    }
+                }
+                .id(cur.style)   // 换样式时让卡片动画重播
 
                 HStack(spacing: 10) {
-                    flag("名称", on: config.devices[name]?.showName ?? true) { update(name) { $0.showName.toggle() } }
-                    flag("类型", on: config.devices[name]?.showType ?? true) { update(name) { $0.showType.toggle() } }
-                    flag("电量", on: config.devices[name]?.showBattery ?? true) { update(name) { $0.showBattery.toggle() } }
+                    flag("名称", on: cur.showName) { update(name) { $0.showName.toggle() } }
+                    flag("类型", on: cur.showType) { update(name) { $0.showType.toggle() } }
+                    flag("电量", on: cur.showBattery) { update(name) { $0.showBattery.toggle() } }
+                    Button {
+                        update(name) { $0.style = ($0.style == .none) ? .cat : .none }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: cur.style == .none ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 11))
+                            Text("不弹窗").font(.system(size: 11))
+                        }
+                        .foregroundStyle(cur.style == .none ? Color.primary : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Stepper(value: Binding(
-                    get: { config.devices[name]?.holdSeconds ?? 2.5 },
+                    get: { cur.holdSeconds },
                     set: { v in update(name) { $0.holdSeconds = v } }
                 ), in: 1...10, step: 0.5) {
-                    Text("停留 \(config.devices[name]?.holdSeconds ?? 2.5, specifier: "%.1f")s")
+                    Text("停留 \(cur.holdSeconds, specifier: "%.1f")s")
                         .font(.system(size: 11)).monospacedDigit()
                 }
-                .frame(width: 220)
+                .frame(width: 220, alignment: .leading)
 
-                if (config.devices[name]?.style ?? .cat) == .custom {
+                if cur.style == .custom {
                     customRow(name: name)
                 }
 
@@ -158,12 +200,41 @@ struct BTAnimSettingsView: View {
                     .font(.system(size: 11))
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 320, alignment: .leading)
         } else {
             Text("在左边选一个设备来配置它的连接动画。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // 每张卡片实时播放该样式的动效，选中的高亮
+    private func styleCard(_ s: BTAnimStyle, name: String) -> some View {
+        let on = (config.devices[name]?.style ?? .cat) == s
+        return Button {
+            update(name) { $0.style = s }
+        } label: {
+            VStack(spacing: 2) {
+                StylePreview(style: s, assetID: config.devices[name]?.customAsset)
+                Text(styleTitle(s)).font(.system(size: 9.5))
+            }
+            .padding(.vertical, 4)
+            .frame(width: 72, height: 96)
+            .background(on ? Color.accentColor.opacity(0.14) : Color.clear)
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(on ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: on ? 1.5 : 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func styleTitle(_ s: BTAnimStyle) -> String {
+        switch s {
+        case .custom: return "自定义"
+        case .symbol: return "图标脉冲"
+        case .cat: return "小猫"
+        case .dog: return "小狗"
+        case .none: return "不弹窗"
         }
     }
 
@@ -246,7 +317,7 @@ final class BTAnimSettingsController {
         if let existing = window {
             win = existing
         } else {
-            win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 430),
+            win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
             win.title = "连接动画设置"
             window = win
