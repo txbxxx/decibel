@@ -28,6 +28,7 @@
 - **点击跳转**：点应用图标或名字即可把该应用切到前台；标题栏右侧一键退出。
 - **真实图标**：直接读取应用图标；Helper 子进程（如 Chrome 的音频进程）归并到所属 App，显示同一行、同一个图标。
 - **原生界面**：SwiftUI 实现的控制中心风格面板，浅色毛玻璃、系统蓝滑块。
+- **蓝牙连接动画**：设备连上时弹出小浮窗，可按设备选择图标脉冲、像素小猫、小狗，也能上传自己的动效（一个 `.gif` 或一组 `.png`，按文件名排序播放）；连接过的设备会自动记住，可提前配置好再连接。
 - **零第三方依赖**：只使用系统自带的 AppKit / SwiftUI / Core Audio。
 
 ## 🚀 快速开始
@@ -74,9 +75,10 @@ open /Applications/分贝.app
 | 搜索框 | 按名称过滤应用 |
 | 排序按钮 | 常用优先 / 名称 A→Z / Z→A / 最近播放 |
 | 播放条按钮 | 上一首 / 播放暂停 / 下一首 |
+| 齿轮按钮 | 打开连接动画设置：按设备选样式、上传自定义动效 |
 | 电源按钮 | 退出分贝 |
 
-各应用的音量、静音和输出设备保存在 `~/Library/Application Support/VolumeMixer/state.tsv`。
+各应用的音量、静音和输出设备保存在 `~/Library/Application Support/VolumeMixer/state.tsv`；连接动画配置在同目录的 `animations.json`，上传的动效帧拆成 PNG 序列后存在 `assets/` 里。
 
 ## 🧪 测试
 
@@ -108,3 +110,5 @@ open /Applications/分贝.app
 ## 📄 许可
 
 本项目基于 [MIT License](LICENSE) 开源。
+
+连接动画中的像素猫狗角色来自 OpenGameArt 的 [Cat & Dog - Free Sprites](https://opengameart.org/content/cat-dog-free-sprites)（作者 pzUH，授权 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)），详见 VolumeMixerSwift/Resources/pet/NOTICE.md。

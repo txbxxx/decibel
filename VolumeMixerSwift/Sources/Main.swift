@@ -20,12 +20,6 @@ struct Snapshot: Decodable {
     let apps: [AppItem]
 }
 
-struct BTDevice: Decodable, Equatable {
-    let name: String
-    let type: String
-    let battery: Int
-}
-
 struct OutputDevice: Decodable, Identifiable {
     let uid: String
     let name: String
@@ -60,7 +54,9 @@ final class Store: ObservableObject {
     @Published var axTrusted: Bool = AXIsProcessTrusted()
     @Published var btBattery: [String: Int] = [:]
     @Published var btDevices: [BTDevice] = []
+    @Published var animConfig: BTAnimConfig = BTAnimConfig()
     var onBTConnected: ((BTDevice) -> Void)?
+    var onOpenAnimSettings: (() -> Void)?
     private var btKnown: Set<String>?
     private var btFetchedAt: Double = 0
     private var btBatteryFetchedAt: Double = 0
@@ -72,6 +68,7 @@ final class Store: ObservableObject {
     private var outputsFetchedAt: Double = 0
 
     init() {
+        animConfig = BTAnimStore.load()
         vm_start()
         vm_request_permission()
         refresh()
@@ -161,6 +158,9 @@ final class Store: ObservableObject {
         // In-process battery goes stale (stays 0 after a reconnect), so live values come from a short-lived child process.
         let list = raw.map { BTDevice(name: $0.name, type: $0.type, battery: btBattery[$0.name] ?? -1) }
         if btDevices != list { btDevices = list }
+        var remembered = false
+        for d in list where animConfig.remember(d.name) { remembered = true }
+        if remembered { BTAnimStore.save(animConfig) }
         let names = Set(list.map { $0.name })
         if let known = btKnown {
             for d in list where !known.contains(d.name) {
@@ -314,6 +314,15 @@ struct PanelView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("排序方式")
+                Button { store.onOpenAnimSettings?() } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("连接动画设置")
                 Button { NSApp.terminate(nil) } label: {
                     Image(systemName: "power")
                         .font(.system(size: 11, weight: .semibold))
@@ -639,33 +648,15 @@ struct AppRow: View {
 struct BTToastView: View {
     @ObservedObject var store: Store
     let device: BTDevice
+    let start: Date
     // Battery is often reported a moment after connect; observe the polled list so the toast fills it in.
     private var cur: BTDevice { store.btDevices.first(where: { $0.name == device.name }) ?? device }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: cur.type.contains("音箱") ? "hifispeaker.fill" : "headphones")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 32, height: 32)
-                .background(Color.accentColor.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(cur.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Text("已连接 · \(cur.type)" + (cur.battery >= 0 ? " · 电量 \(cur.battery)%" : ""))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(width: 280)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+        BTConnectAnimationView(device: cur, config: store.animConfig.config(for: cur.name), start: start)
+            .frame(width: 300, height: 124)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     }
 }
 
@@ -675,7 +666,9 @@ final class BTToastController {
     private var hideWork: DispatchWorkItem?
 
     func show(_ device: BTDevice, store: Store) {
-        let w: CGFloat = 280, h: CGFloat = 56
+        let config = store.animConfig.config(for: device.name)
+        if config.style == .none { return }
+        let w: CGFloat = 300, h: CGFloat = 124
         if panel == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -688,7 +681,8 @@ final class BTToastController {
             panel = p
         }
         guard let p = panel else { return }
-        p.contentView = NSHostingView(rootView: BTToastView(store: store, device: device))
+        let start = Date()
+        p.contentView = NSHostingView(rootView: BTToastView(store: store, device: device, start: start))
         p.setContentSize(NSSize(width: w, height: h))
         if let f = NSScreen.main?.visibleFrame {
             p.setFrameOrigin(NSPoint(x: f.maxX - w - 12, y: f.maxY - h - 12))
@@ -697,7 +691,7 @@ final class BTToastController {
         hideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.panel?.orderOut(nil) }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6 + config.holdSeconds, execute: work)
     }
 }
 
@@ -721,6 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let popover = NSPopover()
     let store = Store()
     let btToast = BTToastController()
+    let animSettings = BTAnimSettingsController()
     var monitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -735,6 +730,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         popover.behavior = .transient
         popover.animates = true
+        store.onOpenAnimSettings = { [weak self] in
+            guard let self else { return }
+            self.animSettings.show(store: self.store)
+        }
         store.onBTConnected = { [weak self] dev in
             guard let self else { return }
             self.btToast.show(dev, store: self.store)

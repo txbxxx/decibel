@@ -1,0 +1,112 @@
+import Foundation
+import AppKit
+
+@main
+struct AnimTests {
+    static func main() {
+        var checks = 0
+        func check(_ cond: Bool, _ msg: String) {
+            if !cond { FileHandle.standardError.write(Data("FAIL: \(msg)\n".utf8)); exit(1) }
+            checks += 1
+        }
+
+        let def = BTDeviceConfig()
+        check(def.style == .cat, "default style")
+        check(def.showName && def.showType && def.showBattery, "default content flags")
+        check(def.holdSeconds == 2.5, "default hold")
+
+        let cfg = BTAnimConfig()
+        check(cfg.config(for: "unknown") == def, "unknown device falls back to default")
+        check(cfg.devices.isEmpty, "no devices by default")
+
+        var custom = BTAnimConfig()
+        var c = BTDeviceConfig()
+        c.style = .symbol
+        c.showBattery = false
+        c.holdSeconds = 4
+        custom.devices["Yuandao"] = c
+        check(custom.config(for: "Yuandao").style == .symbol, "per-device style")
+        check(custom.config(for: "Yuandao").showBattery == false, "per-device flags")
+        check(custom.config(for: "Yuandao").holdSeconds == 4, "per-device hold")
+        check(custom.config(for: "other") == def, "other device unaffected")
+
+        // --- remembered devices
+        var known = BTAnimConfig()
+        check(known.remember("A"), "first remember succeeds")
+        check(!known.remember("A"), "duplicate remember is a no-op")
+        check(!known.remember(""), "empty name ignored")
+        _ = known.remember("B")
+        check(known.known == ["A", "B"], "known list keeps order")
+
+        let data = try! JSONEncoder().encode(custom)
+        let back = try! JSONDecoder().decode(BTAnimConfig.self, from: data)
+        check(back == custom, "codable round trip")
+
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("anim-tests-\(ProcessInfo.processInfo.processIdentifier).json")
+        BTAnimStore.save(custom, to: tmp)
+        check(BTAnimStore.load(from: tmp) == custom, "store round trip")
+        try? FileManager.default.removeItem(at: tmp)
+        check(BTAnimStore.load(from: tmp) == BTAnimConfig(), "missing file yields defaults")
+
+        // --- pet sprites (bundled CC0 frames)
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let petDir = repo.appendingPathComponent("VolumeMixerSwift/Resources/pet")
+        for kind in ["cat", "dog"] {
+            let frames = PetSprite.frames(kind: kind, in: petDir.appendingPathComponent(kind))
+            check(frames.count == 10, "\(kind) frame count")
+            check(frames.allSatisfy { $0.size.width > 0 }, "\(kind) frames decoded")
+        }
+        check(PetSprite.frames(kind: "missing", in: petDir.appendingPathComponent("missing")).isEmpty, "missing sprite dir is empty")
+
+        // --- 涟漪相位（同心、连续、不越界）
+        check(BTRipple.phase(elapsed: 0, index: 0) == 0, "ripple starts at 0")
+        check(abs(BTRipple.phase(elapsed: 0.425, index: 0) - 0.5) < 1e-9, "ripple half period")
+        check(BTRipple.phase(elapsed: BTRipple.period, index: 0) == 0, "ripple wraps")
+        check(abs(BTRipple.phase(elapsed: 0, index: 1) - 1.0 / 3.0) < 1e-9, "rings offset by 1/3")
+        let all = (0...40).map { BTRipple.phase(elapsed: Double($0) * 0.1, index: $0 % 3) }
+        check(all.allSatisfy { $0 >= 0 && $0 < 1 }, "ripple phase stays in 0..1")
+
+        // --- frame index wraps around the cycle
+        check(PetSprite.frameIndex(elapsed: 0, count: 10) == 0, "frame 0")
+        check(PetSprite.frameIndex(elapsed: 0.5, count: 10) == 4, "frame at 0.5s")
+        check(PetSprite.frameIndex(elapsed: 1.25, count: 10) == 0, "frame wraps after cycle")
+        check(PetSprite.frameIndex(elapsed: 2.5, count: 10) == 0, "frame wraps after two cycles")
+        check(PetSprite.frameIndex(elapsed: -0.25, count: 10) == 8, "negative time stays in range")
+        check(PetSprite.frameIndex(elapsed: 1, count: 0) == 0, "no frames is index 0")
+
+        // --- 用户上传的自定义动效
+        check(def.customAsset == nil, "no custom asset by default")
+        // 老配置里没有 customAsset 字段时仍要能解码，否则整个 animations.json 会退回默认值
+        let legacyDevice = Data(#"{"style":"cat","showName":true,"showType":true,"showBattery":true,"holdSeconds":3}"#.utf8)
+        let legacyCfg = try! JSONDecoder().decode(BTDeviceConfig.self, from: legacyDevice)
+        check(legacyCfg.customAsset == nil, "legacy device config decodes")
+        check(legacyCfg.holdSeconds == 3, "legacy device config keeps fields")
+        let legacyAnim = Data(#"{"devices":{"D":{"style":"cat","showName":true,"showType":true,"showBattery":true,"holdSeconds":3}},"known":["D"]}"#.utf8)
+        check(try! JSONDecoder().decode(BTAnimConfig.self, from: legacyAnim).devices["D"]?.holdSeconds == 3, "legacy anim config decodes")
+
+        // 帧序号：按各帧延时累加并循环
+        check(CustomAsset.index(elapsed: 0, delays: [0.1, 0.2]) == 0, "custom frame 0")
+        check(CustomAsset.index(elapsed: 0.15, delays: [0.1, 0.2]) == 1, "custom frame in second")
+        check(CustomAsset.index(elapsed: 0.35, delays: [0.1, 0.2]) == 0, "custom frame wraps")
+        check(CustomAsset.index(elapsed: 5, delays: []) == 0, "custom empty delays is 0")
+        check(CustomFrameStore.shared.pack(nil).images.isEmpty, "no asset id yields no frames")
+
+        // 导入一组 PNG：拆成序列帧后能读回来
+        let catDir = petDir.appendingPathComponent("cat")
+        let catFiles = ((try? FileManager.default.contentsOfDirectory(at: catDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "png" }
+        check(catFiles.count == 10, "cat png files available for import")
+        if let imported = CustomAsset.importFiles(catFiles) {
+            let pack = CustomFrameStore.shared.pack(imported)
+            check(pack.images.count == 10, "imported png sequence frame count")
+            check(pack.delays.count == 10, "imported png sequence delays")
+            try? FileManager.default.removeItem(at: CustomAsset.dir(imported))
+        } else {
+            check(false, "import png sequence")
+        }
+        check(CustomAsset.importFiles([]) == nil, "import with no file fails")
+        check(CustomAsset.importFiles([URL(fileURLWithPath: "/tmp/does-not-exist.gif")]) == nil, "import of missing gif fails")
+
+        print("OK: \(checks) anim checks passed")
+    }
+}
