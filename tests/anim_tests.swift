@@ -61,6 +61,9 @@ struct AnimTests {
             check(frames.allSatisfy { $0.size.width > 0 }, "\(kind) frames decoded")
         }
         check(PetSprite.frames(kind: "missing", in: petDir.appendingPathComponent("missing")).isEmpty, "missing sprite dir is empty")
+        let smallPet = PetSprite.frames(kind: "cat", in: petDir.appendingPathComponent("cat"), maxPixel: PetSprite.maxPixel)
+        check(smallPet.count == 10, "downscaled pet frame count")
+        check(smallPet.allSatisfy { max($0.size.width, $0.size.height) <= CGFloat(PetSprite.maxPixel) }, "pet frames decode within maxPixel")
 
         // --- 涟漪相位（同心、连续、不越界）
         check(BTRipple.phase(elapsed: 0, index: 0) == 0, "ripple starts at 0")
@@ -104,6 +107,7 @@ struct AnimTests {
             let pack = CustomFrameStore.shared.pack(imported)
             check(pack.images.count == 10, "imported png sequence frame count")
             check(pack.delays.count == 10, "imported png sequence delays")
+            check(pack.images.allSatisfy { max($0.size.width, $0.size.height) <= CGFloat(CustomAsset.maxPixel) }, "imported png sequence is downscaled")
             try? FileManager.default.removeItem(at: CustomAsset.dir(imported))
         } else {
             check(false, "import png sequence")
@@ -120,25 +124,25 @@ struct AnimTests {
             ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
             return ctx.makeImage()
         }
-        func makeGIF(at url: URL, frames n: Int) -> Bool {
+        func makeGIF(at url: URL, frames n: Int, size: Int = 8) -> Bool {
             guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, n, nil) else { return false }
             for i in 0..<n {
-                guard let cg = solidImage(CGColor(red: 0.2 + 0.2 * Double(i), green: 0.5, blue: 0.9, alpha: 1), size: 8) else { continue }
+                guard let cg = solidImage(CGColor(red: 0.2 + 0.2 * Double(i), green: 0.5, blue: 0.9, alpha: 1), size: size) else { continue }
                 let props: [CFString: Any] = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]]
                 CGImageDestinationAddImage(dest, cg, props as CFDictionary)
             }
             return CGImageDestinationFinalize(dest)
         }
-        func makeVideo(at url: URL, frames n: Int) -> Bool {
+        func makeVideo(at url: URL, frames n: Int, width: Int, height: Int) -> Bool {
             guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return false }
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
                 AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: 32, AVVideoHeightKey: 32
+                AVVideoWidthKey: width, AVVideoHeightKey: height
             ])
             let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
-                kCVPixelBufferWidthKey as String: 32,
-                kCVPixelBufferHeightKey as String: 32
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
             ])
             guard writer.canAdd(input) else { return false }
             writer.add(input)
@@ -151,12 +155,12 @@ struct AnimTests {
                 guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess, let buffer = pb else { return false }
                 CVPixelBufferLockBaseAddress(buffer, [])
                 if let base = CVPixelBufferGetBaseAddress(buffer),
-                   let ctx = CGContext(data: base, width: 32, height: 32, bitsPerComponent: 8,
+                   let ctx = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
                                        bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                                        space: CGColorSpaceCreateDeviceRGB(),
                                        bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue) {
                     ctx.setFillColor(CGColor(red: 0.9, green: 0.3 + 0.15 * Double(i), blue: 0.2, alpha: 1))
-                    ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+                    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
                 }
                 CVPixelBufferUnlockBaseAddress(buffer, [])
                 adaptor.append(buffer, withPresentationTime: CMTime(seconds: Double(i) * 0.1, preferredTimescale: 600))
@@ -180,15 +184,46 @@ struct AnimTests {
         } else {
             check(false, "import gif")
         }
+        let bigGIF = tmpDir.appendingPathComponent("big.gif")
+        check(makeGIF(at: bigGIF, frames: 4, size: 320), "large gif sample generated")
+        if let id = await CustomAsset.importFiles([bigGIF]) {
+            let pack = CustomFrameStore.shared.pack(id)
+            check(pack.images.count == 4, "large gif frame count")
+            check(pack.images.allSatisfy { max($0.size.width, $0.size.height) <= CGFloat(CustomAsset.maxPixel) }, "imported large gif is downscaled")
+            try? FileManager.default.removeItem(at: CustomAsset.dir(id))
+        } else {
+            check(false, "import large gif")
+        }
         let movURL = tmpDir.appendingPathComponent("a.mov")
-        check(makeVideo(at: movURL, frames: 3), "mov sample generated")
+        check(makeVideo(at: movURL, frames: 3, width: 320, height: 240), "mov sample generated")
         if let id = await CustomAsset.importFiles([movURL]) {
             let pack = CustomFrameStore.shared.pack(id)
             check(pack.images.count == 3, "imported video frame count")
             check(pack.delays.count == 3, "imported video delay count")
+            check(pack.images.allSatisfy { max($0.size.width, $0.size.height) <= CGFloat(CustomAsset.maxPixel) }, "imported video is downscaled")
             try? FileManager.default.removeItem(at: CustomAsset.dir(id))
         } else {
             check(false, "import video")
+        }
+
+        // PNG 序列也要封顶，否则一次选几百张图会整批常驻内存
+        let manyDir = tmpDir.appendingPathComponent("many")
+        try? FileManager.default.createDirectory(at: manyDir, withIntermediateDirectories: true)
+        var many: [URL] = []
+        for i in 0..<(CustomAsset.maxFrames + 5) {
+            let u = manyDir.appendingPathComponent(String(format: "%03d.png", i))
+            guard let cg = solidImage(CGColor(red: 0.4, green: 0.6, blue: 0.9, alpha: 1), size: 8),
+                  let dest = CGImageDestinationCreateWithURL(u as CFURL, UTType.png.identifier as CFString, 1, nil) else { continue }
+            CGImageDestinationAddImage(dest, cg, nil)
+            if CGImageDestinationFinalize(dest) { many.append(u) }
+        }
+        check(many.count == CustomAsset.maxFrames + 5, "png sequence sample generated")
+        if let id = await CustomAsset.importFiles(many) {
+            let pack = CustomFrameStore.shared.pack(id)
+            check(pack.images.count == CustomAsset.maxFrames, "png sequence is capped")
+            try? FileManager.default.removeItem(at: CustomAsset.dir(id))
+        } else {
+            check(false, "import capped png sequence")
         }
         try? FileManager.default.removeItem(at: tmpDir)
 

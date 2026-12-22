@@ -5,6 +5,7 @@ import ImageIO
 import AVFoundation
 import CoreImage
 import CoreVideo
+import UniformTypeIdentifiers
 
 struct BTDevice: Decodable, Equatable {
     let name: String
@@ -67,13 +68,25 @@ enum BTAnimStore {
 // Frame player for the bundled pet sprites (OpenGameArt "Cat & Dog - Free Sprites", CC0).
 enum PetSprite {
     static let fps: Double = 8
+    static let maxPixel = 192   // 弹窗里动效区 104pt，Retina 下 84pt 图形只需 168px
 
-    static func frames(kind: String, in dir: URL) -> [NSImage] {
+    static func frames(kind: String, in dir: URL, maxPixel: Int? = nil) -> [NSImage] {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return files
             .filter { $0.pathExtension.lowercased() == "png" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            .compactMap { NSImage(contentsOf: $0) }
+            .compactMap { url in
+                guard let maxPixel, let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                    return NSImage(contentsOf: url)
+                }
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                    kCGImageSourceCreateThumbnailWithTransform: true
+                ]
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }
     }
 
     static func frameIndex(elapsed: Double, count: Int, fps: Double = PetSprite.fps) -> Int {
@@ -90,7 +103,7 @@ final class PetFrameStore {
     func frames(kind: String) -> [NSImage] {
         if let cached = cache[kind] { return cached }
         guard let dir = Bundle.main.resourceURL?.appendingPathComponent("pet").appendingPathComponent(kind) else { return [] }
-        let loaded = PetSprite.frames(kind: kind, in: dir)
+        let loaded = PetSprite.frames(kind: kind, in: dir, maxPixel: PetSprite.maxPixel)
         cache[kind] = loaded
         return loaded
     }
@@ -209,6 +222,9 @@ enum CustomAsset {
         var delays: [Double] = []
     }
 
+    static let maxFrames = 60     // shortcut: 60 帧上限, 长视频需要更完整的动作时改成按总时长抽帧
+    static let maxPixel = 192     // 与 PetSprite.maxPixel 对齐：只保留弹窗实际需要的分辨率
+
     static var root: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/VolumeMixer/assets")
@@ -239,7 +255,7 @@ enum CustomAsset {
         let id = UUID().uuidString
         let framesDir = dir(id).appendingPathComponent("frames")
         try? FileManager.default.createDirectory(at: framesDir, withIntermediateDirectories: true)
-        var frames: [NSImage] = []
+        var frames: [CGImage] = []
         var delays: [Double] = []
 
         if let animated {
@@ -247,12 +263,15 @@ enum CustomAsset {
         } else if let video {
             (frames, delays) = await videoFrames(video)
         } else {
-            for u in pngs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                if let img = NSImage(contentsOf: u) { frames.append(img) }
+            for u in pngs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).prefix(maxFrames) {
+                if let cg = downscaled(u) { frames.append(cg) }
             }
             delays = frames.map { _ in 1.0 / 8.0 }
         }
-        guard !frames.isEmpty else { return nil }
+        guard !frames.isEmpty else {
+            try? FileManager.default.removeItem(at: dir(id))
+            return nil
+        }
         for (i, f) in frames.enumerated() {
             writePNG(f, to: framesDir.appendingPathComponent(String(format: "%04d.png", i)))
         }
@@ -262,22 +281,38 @@ enum CustomAsset {
         return id
     }
 
-    private static func writePNG(_ image: NSImage, to url: URL) {
-        guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else { return }
-        try? png.write(to: url)
+    private static func writePNG(_ image: CGImage, to url: URL) {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+    }
+
+    /// 单张静态图（PNG 序列）按最大边长解码，避免整幅原图占内存。
+    private static func downscaled(_ url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 
     /// ImageIO 能解的动图（GIF / WebP 等）：逐帧取出，延时从帧属性里读。
-    private static func imageioFrames(_ url: URL) -> ([NSImage], [Double]) {
-        var frames: [NSImage] = []
+    private static func imageioFrames(_ url: URL) -> ([CGImage], [Double]) {
+        var frames: [CGImage] = []
         var delays: [Double] = []
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (frames, delays) }
-        let count = max(CGImageSourceGetCount(src), 1)
-        for i in 0..<count {
-            guard let cg = CGImageSourceCreateImageAtIndex(src, i, nil) else { continue }
-            frames.append(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
+        let count = CGImageSourceGetCount(src)
+        guard count > 0 else { return (frames, delays) }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        for i in 0..<min(count, maxFrames) {
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) else { continue }
+            frames.append(cg)
             let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
             delays.append(frameDelay(props))
         }
@@ -304,8 +339,8 @@ enum CustomAsset {
     }
 
     /// 视频（.mov / .mp4）：用 AVFoundation 抽帧，延时按真实时间戳。
-    private static func videoFrames(_ url: URL) async -> ([NSImage], [Double]) {
-        var frames: [NSImage] = []
+    private static func videoFrames(_ url: URL) async -> ([CGImage], [Double]) {
+        var frames: [CGImage] = []
         var times: [Double] = []
         let asset = AVURLAsset(url: url)
         guard let track = (try? await asset.loadTracks(withMediaType: .video))?.first,
@@ -321,10 +356,13 @@ enum CustomAsset {
             let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let ci = CIImage(cvPixelBuffer: buffer)
-            guard let cg = ctx.createCGImage(ci, from: ci.extent) else { continue }
-            frames.append(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
+            // 抽帧时立刻缩到弹窗需要的尺寸，否则 60 帧 1080p 会把内存顶到几百 MB
+            let scale = min(1, CGFloat(maxPixel) / max(ci.extent.width, ci.extent.height))
+            let scaled = scale < 1 ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ci
+            guard let cg = ctx.createCGImage(scaled, from: scaled.extent) else { continue }
+            frames.append(cg)
             times.append(pts)
-            if frames.count >= 60 { break }   // shortcut: 60 帧上限, 视频更长时应改为按时间抽稀
+            if frames.count >= maxFrames { break }
         }
         reader.cancelReading()
         var delays: [Double] = []
@@ -339,13 +377,21 @@ enum CustomAsset {
 final class CustomFrameStore {
     static let shared = CustomFrameStore()
     private var cache: [String: CustomAsset.Pack] = [:]
+    private var order: [String] = []
+    private let maxPacks = 2   // 只留最近用到的素材，避免每上传/预览一个新素材就常驻一份序列帧
 
     func pack(_ id: String?) -> CustomAsset.Pack {
         guard let id, !id.isEmpty else { return CustomAsset.Pack() }
-        if let c = cache[id] { return c }
+        if let c = cache[id] {
+            if let i = order.firstIndex(of: id) {
+                order.remove(at: i)
+                order.append(id)
+            }
+            return c
+        }
         let dir = CustomAsset.dir(id)
         var p = CustomAsset.Pack()
-        p.images = PetSprite.frames(kind: "", in: dir.appendingPathComponent("frames"))
+        p.images = PetSprite.frames(kind: "", in: dir.appendingPathComponent("frames"), maxPixel: PetSprite.maxPixel)
         var delays: [Double] = []
         if let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -354,6 +400,11 @@ final class CustomFrameStore {
         }
         p.delays = (delays.count == p.images.count && !delays.isEmpty) ? delays : p.images.map { _ in 1.0 / 8.0 }
         cache[id] = p
+        order.append(id)
+        while order.count > maxPacks {
+            let old = order.removeFirst()
+            cache.removeValue(forKey: old)
+        }
         return p
     }
 }
@@ -392,7 +443,7 @@ struct BTConnectAnimationView: View {
     let start: Date
 
     var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
             let elapsed = ctx.date.timeIntervalSince(start)
             let t = min(elapsed / 1.6, 1)
             HStack(spacing: 12) {

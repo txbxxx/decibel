@@ -689,7 +689,10 @@ final class BTToastController {
         }
         p.orderFrontRegardless()
         hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.panel?.orderOut(nil) }
+        let work = DispatchWorkItem { [weak self] in
+            self?.panel?.orderOut(nil)
+            self?.panel?.contentView = nil
+        }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6 + config.holdSeconds, execute: work)
     }

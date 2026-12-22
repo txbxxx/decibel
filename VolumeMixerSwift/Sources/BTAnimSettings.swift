@@ -9,7 +9,7 @@ struct StylePreview: View {
     @State private var start = Date()
 
     var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { ctx in
             let elapsed = ctx.date.timeIntervalSince(start)
             BTConnectArt(style: style, type: "蓝牙耳机", t: min(elapsed / 1.6, 1), elapsed: elapsed, assetID: assetID)
                 .frame(width: 64, height: 64)
@@ -64,15 +64,17 @@ struct BTAnimSettingsView: View {
                 Spacer()
                 Text(status).font(.system(size: 11)).foregroundStyle(.secondary)
                 Button("全部恢复默认") {
-                    config = BTAnimConfig(known: config.known)
+                    config = withKnownMerged(BTAnimConfig(known: config.known))
                     store.animConfig = config
                     BTAnimStore.save(config)
                     status = "已恢复默认"
                 }
                 .font(.system(size: 11))
                 Button("保存") {
-                    store.animConfig = config
-                    BTAnimStore.save(config)
+                    let merged = withKnownMerged(config)
+                    store.animConfig = merged
+                    BTAnimStore.save(merged)
+                    config = merged
                     status = "已保存"
                 }
                 .font(.system(size: 11))
@@ -81,8 +83,7 @@ struct BTAnimSettingsView: View {
         }
         .padding(16)
         .frame(width: 540)
-        .onAppear { config = store.animConfig }
-        .onChange(of: store.animConfig) { _, new in config = new }
+        .onChange(of: selected) { _, _ in previewStart = Date() }
     }
 
     private var deviceList: some View {
@@ -160,6 +161,7 @@ struct BTAnimSettingsView: View {
                     flag("电量", on: cur.showBattery) { update(name) { $0.showBattery.toggle() } }
                     Button {
                         update(name) { $0.style = ($0.style == .none) ? .cat : .none }
+                        previewStart = Date()
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: cur.style == .none ? "checkmark.square.fill" : "square")
@@ -214,6 +216,7 @@ struct BTAnimSettingsView: View {
         let on = (config.devices[name]?.style ?? .cat) == s
         return Button {
             update(name) { $0.style = s }
+            previewStart = Date()
         } label: {
             VStack(spacing: 2) {
                 StylePreview(style: s, assetID: config.devices[name]?.customAsset)
@@ -285,6 +288,7 @@ struct BTAnimSettingsView: View {
                 return
             }
             update(name) { $0.customAsset = id; $0.style = .custom }
+            previewStart = Date()
             status = "已导入 \(name) 的自定义动效"
         }
     }
@@ -302,6 +306,13 @@ struct BTAnimSettingsView: View {
         .buttonStyle(.plain)
     }
 
+    // 窗口开着期间可能有新设备连上并被记入 store 的 known，保存/恢复默认时补回来，别让本地副本覆盖掉。
+    private func withKnownMerged(_ c: BTAnimConfig) -> BTAnimConfig {
+        var m = c
+        for k in store.animConfig.known where !m.known.contains(k) { m.known.append(k) }
+        return m
+    }
+
     private func update(_ name: String, _ change: (inout BTDeviceConfig) -> Void) {
         var c = config.devices[name] ?? BTDeviceConfig()
         change(&c)
@@ -309,23 +320,30 @@ struct BTAnimSettingsView: View {
     }
 }
 
-final class BTAnimSettingsController {
+final class BTAnimSettingsController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
 
     func show(store: Store) {
-        // 窗口和 SwiftUI 宿主都只建一次：反复替换 contentView 会在旧的动效还在跑的时候把它拆掉，
-        // 触发 use-after-free（崩溃日志里 show() 内的野指针就来自这里）。
         if window == nil {
             let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
             win.title = "连接动画设置"
+            // 系统默认会在关闭时额外 release 一次窗口，但 controller 还持有它 → 悬垂指针，所以关掉这个行为。
             win.isReleasedWhenClosed = false
-            win.contentView = NSHostingView(rootView: BTAnimSettingsView(store: store))
+            win.delegate = self
             window = win
         }
         guard let win = window else { return }
+        if win.contentView == nil {
+            win.contentView = NSHostingView(rootView: BTAnimSettingsView(store: store))
+        }
         win.center()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // 关窗就拆掉 SwiftUI 视图树：里面的 4 张卡片 + 大预览都是 TimelineView，留着会一直跑动效、占内存。
+    func windowWillClose(_ notification: Notification) {
+        window?.contentView = nil
     }
 }
