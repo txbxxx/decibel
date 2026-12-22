@@ -22,12 +22,23 @@ enum BTAnimStyle: String, Codable, CaseIterable {
 }
 
 struct BTDeviceConfig: Codable, Equatable {
-    var style: BTAnimStyle = .cat
+    var style: BTAnimStyle = .symbol
     var showName: Bool = true
     var showType: Bool = true
     var showBattery: Bool = true
     var holdSeconds: Double = 2.5
     var customAsset: String? = nil   // 用户上传的动效素材 id
+    var icon: String? = nil          // 每个设备的图标：emoji 或短文字
+
+    static func defaultIcon(forType type: String) -> String {
+        type.contains("音箱") ? "🔊" : "🎧"
+    }
+
+    // 没设图标时按设备类型给默认 emoji，弹窗默认动效（图标脉冲）就用它。
+    func resolvedIcon(forType type: String) -> String {
+        if let icon, !icon.trimmingCharacters(in: .whitespaces).isEmpty { return icon }
+        return BTDeviceConfig.defaultIcon(forType: type)
+    }
 }
 
 struct BTAnimConfig: Codable, Equatable {
@@ -116,11 +127,12 @@ struct BTConnectArt: View {
     let t: Double
     let elapsed: Double
     var assetID: String? = nil
+    var icon: String? = nil
 
     var body: some View {
         switch style {
         case .custom: CustomArt(assetID: assetID, elapsed: elapsed)
-        case .symbol: SymbolArt(type: type, t: t, elapsed: elapsed)
+        case .symbol: SymbolArt(type: type, t: t, elapsed: elapsed, icon: icon)
         case .cat: PetArt(kind: "cat", t: t, elapsed: elapsed)
         case .dog: PetArt(kind: "dog", t: t, elapsed: elapsed)
         case .none: EmptyView()
@@ -197,6 +209,7 @@ struct SymbolArt: View {
     let type: String
     let t: Double
     let elapsed: Double
+    let icon: String?
 
     private var pulse: Double { 1 + 0.10 * sin(min(t, 1) * .pi * 3) }
 
@@ -204,9 +217,8 @@ struct SymbolArt: View {
         ZStack {
             BTRipple(elapsed: elapsed)
                 .zIndex(-1)
-            Image(systemName: type.contains("音箱") ? "hifispeaker.fill" : "headphones")
-                .font(.system(size: 38, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+            Text(icon ?? BTDeviceConfig.defaultIcon(forType: type))
+                .font(.system(size: 38))
                 .scaleEffect(pulse)
                 .zIndex(1)
         }
@@ -447,7 +459,8 @@ struct BTConnectAnimationView: View {
             let elapsed = ctx.date.timeIntervalSince(start)
             let t = min(elapsed / 1.6, 1)
             HStack(spacing: 12) {
-                BTConnectArt(style: config.style, type: device.type, t: t, elapsed: elapsed, assetID: config.customAsset)
+                BTConnectArt(style: config.style, type: device.type, t: t, elapsed: elapsed,
+                            assetID: config.customAsset, icon: config.resolvedIcon(forType: device.type))
                     .frame(width: 104, height: 104)
                     .clipped()
                 VStack(alignment: .leading, spacing: 3) {

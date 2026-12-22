@@ -197,6 +197,17 @@ int main(void) {
         CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioLoudspeaker), "蓝牙音箱") == 0);
         CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioUnclassified), "蓝牙音频设备") == 0);
         CHECK(strcmp(vm_bt_type_label(kBluetoothDeviceClassMajorPeripheral, kBluetoothDeviceClassMinorPeripheral1Keyboard), "蓝牙设备") == 0);
+
+        // --- 输出设备图标分类（纯逻辑）
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeBluetooth, "", "YUANDAO OriG in"), "headphones") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeBluetooth, "", "EDIFIER W820NB"), "headphones") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeBluetooth, "", "JBL 音箱"), "speaker") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeBuiltIn, "Headphones", "MacBook Air 扬声器"), "headphones") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeBuiltIn, "Internal Speakers", "MacBook Air Speakers"), "speaker") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeUSB, "", "Jabra Headset"), "headphones") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeUSB, "", "USB Audio"), "speaker") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeHDMI, "", "DELL U2720Q"), "speaker") == 0);
+        CHECK(strcmp(vm_output_kind(kAudioDeviceTransportTypeDisplayPort, "", "Studio Display 扬声器"), "speaker") == 0);
         char *bts = vm_bt_devices_json();
         CHECK(bts != NULL);
         id btarr = bts ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bts length:strlen(bts)] options:0 error:&err] : nil;

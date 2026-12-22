@@ -6,12 +6,14 @@ import UniformTypeIdentifiers
 struct StylePreview: View {
     let style: BTAnimStyle
     let assetID: String?
+    let icon: String?
     @State private var start = Date()
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { ctx in
             let elapsed = ctx.date.timeIntervalSince(start)
-            BTConnectArt(style: style, type: "蓝牙耳机", t: min(elapsed / 1.6, 1), elapsed: elapsed, assetID: assetID)
+            BTConnectArt(style: style, type: "蓝牙耳机", t: min(elapsed / 1.6, 1), elapsed: elapsed,
+                         assetID: assetID, icon: icon)
                 .frame(width: 64, height: 64)
                 .clipped()
         }
@@ -137,7 +139,7 @@ struct BTAnimSettingsView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
-                        BTConnectAnimationView(device: BTDevice(name: name, type: "蓝牙耳机", battery: 50),
+                        BTConnectAnimationView(device: BTDevice(name: name, type: deviceType(name), battery: 50),
                                                config: cur, start: previewStart)
                             .frame(width: 300, height: 124)
                     }
@@ -155,12 +157,14 @@ struct BTAnimSettingsView: View {
                 }
                 .id(cur.style)   // 换样式时让卡片动画重播
 
+                iconRow(name: name, type: deviceType(name))
+
                 HStack(spacing: 10) {
                     flag("名称", on: cur.showName) { update(name) { $0.showName.toggle() } }
                     flag("类型", on: cur.showType) { update(name) { $0.showType.toggle() } }
                     flag("电量", on: cur.showBattery) { update(name) { $0.showBattery.toggle() } }
                     Button {
-                        update(name) { $0.style = ($0.style == .none) ? .cat : .none }
+                        update(name) { $0.style = ($0.style == .none) ? .symbol : .none }
                         previewStart = Date()
                     } label: {
                         HStack(spacing: 3) {
@@ -213,13 +217,14 @@ struct BTAnimSettingsView: View {
 
     // 每张卡片实时播放该样式的动效，选中的高亮
     private func styleCard(_ s: BTAnimStyle, name: String) -> some View {
-        let on = (config.devices[name]?.style ?? .cat) == s
+        let cfg = config.devices[name] ?? BTDeviceConfig()
+        let on = cfg.style == s
         return Button {
             update(name) { $0.style = s }
             previewStart = Date()
         } label: {
             VStack(spacing: 2) {
-                StylePreview(style: s, assetID: config.devices[name]?.customAsset)
+                StylePreview(style: s, assetID: cfg.customAsset, icon: cfg.resolvedIcon(forType: deviceType(name)))
                 Text(styleTitle(s)).font(.system(size: 9.5))
             }
             .padding(.vertical, 4)
@@ -239,6 +244,46 @@ struct BTAnimSettingsView: View {
         case .dog: return "小狗"
         case .none: return "不弹窗"
         }
+    }
+
+    private func deviceType(_ name: String) -> String {
+        store.btDevices.first { $0.name == name }?.type ?? "蓝牙耳机"
+    }
+
+    // 每个设备一个 emoji/短文字图标；「图标脉冲」样式会用它（留空则按设备类型默认 🎧 / 🔊）。
+    private func iconRow(name: String, type: String) -> some View {
+        let defaultIcon = BTDeviceConfig.defaultIcon(forType: type)
+        return HStack(spacing: 6) {
+            Text("图标").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            TextField(defaultIcon, text: Binding(
+                get: { config.devices[name]?.icon ?? "" },
+                set: { v in
+                    let t = String(v.prefix(4))
+                    update(name) { $0.icon = t.isEmpty ? nil : t }
+                }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 13))
+            .frame(width: 52)
+            .help("填一个 emoji 或最多 4 个字；留空用默认 \(defaultIcon)")
+            ForEach(["🎧", "🔊", "🎵", "🐱", "🐶"], id: \.self) { e in
+                Button(e) {
+                    update(name) { $0.icon = e }
+                    previewStart = Date()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 15))
+                .frame(width: 22, height: 24)
+                .help("用 \(e) 作为图标")
+            }
+            Button("默认") {
+                update(name) { $0.icon = nil }
+                previewStart = Date()
+            }
+            .font(.system(size: 10))
+            .help("按设备类型用默认图标（耳机 🎧 / 音箱 🔊）")
+        }
+        .frame(width: 320, alignment: .leading)
     }
 
     // 自定义动效：上传 GIF 或一组 PNG，导入后统一存成 PNG 序列帧。
@@ -322,6 +367,7 @@ struct BTAnimSettingsView: View {
 
 final class BTAnimSettingsController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    private var host: NSHostingView<BTAnimSettingsView>?
 
     func show(store: Store) {
         if window == nil {
@@ -334,8 +380,11 @@ final class BTAnimSettingsController: NSObject, NSWindowDelegate {
             window = win
         }
         guard let win = window else { return }
-        if win.contentView == nil {
-            win.contentView = NSHostingView(rootView: BTAnimSettingsView(store: store))
+        // 新建 NSWindow 自带一个空 NSView，所以不能拿 contentView == nil 当判据，要自己记住宿主视图。
+        if host == nil {
+            let h = NSHostingView(rootView: BTAnimSettingsView(store: store))
+            host = h
+            win.contentView = h
         }
         win.center()
         win.makeKeyAndOrderFront(nil)
@@ -345,5 +394,6 @@ final class BTAnimSettingsController: NSObject, NSWindowDelegate {
     // 关窗就拆掉 SwiftUI 视图树：里面的 4 张卡片 + 大预览都是 TimelineView，留着会一直跑动效、占内存。
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
+        host = nil
     }
 }

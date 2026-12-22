@@ -991,6 +991,41 @@ char *vm_bt_devices_json(void) {
     return strndup((const char *)data.bytes, data.length);
 }
 
+static int vm_contains_ci(const char *s, const char *needle) {
+    if (!s || !needle || !*needle) return 0;
+    size_t n = strlen(needle);
+    for (; *s; s++) if (strncasecmp(s, needle, n) == 0) return 1;
+    return 0;
+}
+
+// 输出设备在界面上只分两类图标：耳机（headphones）/ 喇叭（speaker）。
+// 先看名字里的关键词，再看传输方式；内建口靠数据源名区分耳机孔还是内置扬声器。
+static const char *vm_output_kind(UInt32 transport, const char *dataSource, const char *name) {
+    static const char *speakerWords[] = { "speaker", "soundbar", "sound bar", "monitor", "音箱", "音响", "扬声器", "显示器", "电视", NULL };
+    static const char *headWords[] = { "headphone", "headset", "earphone", "earbud", "earpods", "airpods", "耳机", "耳麦", NULL };
+    // 数据源名比设备名更准：内建设备名一直叫 "… Speakers"，插耳机时只有数据源变成 Headphones。
+    for (int i = 0; speakerWords[i]; i++) if (vm_contains_ci(dataSource, speakerWords[i])) return "speaker";
+    for (int i = 0; headWords[i]; i++) if (vm_contains_ci(dataSource, headWords[i])) return "headphones";
+    for (int i = 0; speakerWords[i]; i++) if (vm_contains_ci(name, speakerWords[i])) return "speaker";
+    for (int i = 0; headWords[i]; i++) if (vm_contains_ci(name, headWords[i])) return "headphones";
+    if (transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE) return "headphones";
+    return "speaker";
+}
+
+static void copyDataSourceName(AudioDeviceID dev, char *out, size_t outLen) {
+    if (outLen) out[0] = 0;
+    UInt32 src = 0, size = sizeof(src);
+    AudioObjectPropertyAddress addr = { kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &src) != noErr) return;
+    CFStringRef name = NULL;
+    AudioValueTranslation tr = { &src, sizeof(src), &name, sizeof(name) };
+    size = sizeof(tr);
+    AudioObjectPropertyAddress naddr = { kAudioDevicePropertyDataSourceNameForIDCFString, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (AudioObjectGetPropertyData(dev, &naddr, 0, NULL, &size, &tr) != noErr || !name) return;
+    CFStringGetCString(name, out, (CFIndex)outLen, kCFStringEncodingUTF8);
+    CFRelease(name);
+}
+
 char *vm_outputs_json(void) {
     size_t cap = 8192;
     char *buf = (char *)malloc(cap);
@@ -1020,8 +1055,11 @@ char *vm_outputs_json(void) {
         char nameEsc[VM_NAME_LEN * 2], uidEsc[512];
         jsonEscape(name, nameEsc, sizeof nameEsc);
         jsonEscape(uid, uidEsc, sizeof uidEsc);
-        len += (size_t)snprintf(buf + len, cap - len, "%s{\"uid\":\"%s\",\"name\":\"%s\",\"current\":%s}",
-                                first ? "" : ",", uidEsc, nameEsc, devs[i] == cur ? "true" : "false");
+        char dataSource[VM_NAME_LEN] = "";
+        copyDataSourceName(devs[i], dataSource, sizeof dataSource);
+        const char *kind = vm_output_kind(transport, dataSource, name);
+        len += (size_t)snprintf(buf + len, cap - len, "%s{\"uid\":\"%s\",\"name\":\"%s\",\"current\":%s,\"kind\":\"%s\"}",
+                                first ? "" : ",", uidEsc, nameEsc, devs[i] == cur ? "true" : "false", kind);
         first = 0;
     }
     if (devs) free(devs);

@@ -24,7 +24,9 @@ struct OutputDevice: Decodable, Identifiable {
     let uid: String
     let name: String
     let current: Bool
+    let kind: String?   // 引擎按传输方式/数据源归类："headphones" | "speaker"
     var id: String { uid }
+    var symbolName: String { kind == "headphones" ? "headphones" : "hifispeaker.fill" }
 }
 
 enum SortMode: String, CaseIterable, Identifiable {
@@ -222,6 +224,16 @@ final class Store: ObservableObject {
         }
     }
 
+    // 默认输出卡片/跟随系统默认的应用行都显示当前默认设备的类型图标（耳机 or 喇叭）。
+    var currentOutputSymbol: String {
+        (outputs.first { $0.current } ?? outputs.first { $0.name == output })?.symbolName ?? "hifispeaker.fill"
+    }
+
+    func outputSymbol(for app: AppItem) -> String {
+        if app.device.isEmpty { return currentOutputSymbol }
+        return outputs.first { $0.uid == app.device }?.symbolName ?? "hifispeaker.fill"
+    }
+
     func refreshOutputs() {
         guard let c = vm_outputs_json() else { return }
         defer { vm_free(c) }
@@ -366,7 +378,7 @@ struct PanelView: View {
                     if store.showOutputs { store.refreshOutputs() }
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "laptopcomputer")
+                        Image(systemName: store.currentOutputSymbol)
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 30, height: 30)
@@ -599,7 +611,7 @@ struct AppRow: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "airplayaudio")
+                        Image(systemName: store.outputSymbol(for: app))
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
@@ -608,17 +620,7 @@ struct AppRow: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .foregroundStyle(app.device.isEmpty ? Color.secondary : Color.accentColor)
-                    .help(app.device.isEmpty ? "输出：跟随系统" : "输出：\(deviceName)")
-                }
-                if !app.device.isEmpty {
-                    HStack(spacing: 3) {
-                        Image(systemName: "airplayaudio")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("输出：\(deviceName)")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(Color.accentColor)
+                    .help(app.device.isEmpty ? "输出：跟随系统（\(store.output)）" : "输出：\(deviceName)")
                 }
             }
         }

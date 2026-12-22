@@ -15,7 +15,7 @@ struct AnimTests {
         }
 
         let def = BTDeviceConfig()
-        check(def.style == .cat, "default style")
+        check(def.style == .symbol, "default style")
         check(def.showName && def.showType && def.showBattery, "default content flags")
         check(def.holdSeconds == 2.5, "default hold")
 
@@ -28,8 +28,18 @@ struct AnimTests {
         c.style = .symbol
         c.showBattery = false
         c.holdSeconds = 4
+        c.icon = "🎵"
         custom.devices["Yuandao"] = c
         check(custom.config(for: "Yuandao").style == .symbol, "per-device style")
+        check(custom.config(for: "Yuandao").icon == "🎵", "per-device icon")
+        check(BTDeviceConfig.defaultIcon(forType: "蓝牙耳机") == "🎧", "default headphone emoji")
+        check(BTDeviceConfig.defaultIcon(forType: "蓝牙音箱") == "🔊", "default speaker emoji")
+        var noIcon = BTDeviceConfig()
+        check(noIcon.resolvedIcon(forType: "蓝牙耳机") == "🎧", "resolved default icon")
+        noIcon.icon = "  "
+        check(noIcon.resolvedIcon(forType: "蓝牙音箱") == "🔊", "blank icon falls back to default")
+        noIcon.icon = "🐱"
+        check(noIcon.resolvedIcon(forType: "蓝牙耳机") == "🐱", "custom icon wins")
         check(custom.config(for: "Yuandao").showBattery == false, "per-device flags")
         check(custom.config(for: "Yuandao").holdSeconds == 4, "per-device hold")
         check(custom.config(for: "other") == def, "other device unaffected")
