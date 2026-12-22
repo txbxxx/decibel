@@ -697,14 +697,17 @@ final class BTToastController {
 
 @main
 struct VolumeMixerMain {
+    // NSApplication.delegate 是 weak 引用，这里必须自己强持有，
+    // 否则 ARC 可能在 run() 之前就把 delegate 连带 store 一起释放掉。
+    private static let delegate = AppDelegate()
+
     static func main() {
         if CommandLine.arguments.contains("--bt-json") {
             if let c = vm_bt_devices_json() { print(String(cString: c)); vm_free(c) }
             exit(0)
         }
         let app = NSApplication.shared
-        let delegate = AppDelegate()
-        app.delegate = delegate
+        app.delegate = VolumeMixerMain.delegate
         app.setActivationPolicy(.accessory)
         app.run()
     }

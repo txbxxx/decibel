@@ -313,16 +313,17 @@ final class BTAnimSettingsController {
     private var window: NSWindow?
 
     func show(store: Store) {
-        let win: NSWindow
-        if let existing = window {
-            win = existing
-        } else {
-            win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
-                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        // 窗口和 SwiftUI 宿主都只建一次：反复替换 contentView 会在旧的动效还在跑的时候把它拆掉，
+        // 触发 use-after-free（崩溃日志里 show() 内的野指针就来自这里）。
+        if window == nil {
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
+                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
             win.title = "连接动画设置"
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(rootView: BTAnimSettingsView(store: store))
             window = win
         }
-        win.contentView = NSHostingView(rootView: BTAnimSettingsView(store: store))
+        guard let win = window else { return }
         win.center()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
