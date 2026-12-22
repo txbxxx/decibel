@@ -3,3 +3,4 @@ build/
 *.app
 *.zip
 AppIcon.iconset/
+.mavis/

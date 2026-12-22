@@ -1,9 +1,13 @@
 import Foundation
 import AppKit
+import ImageIO
+import AVFoundation
+import CoreVideo
+import UniformTypeIdentifiers
 
 @main
 struct AnimTests {
-    static func main() {
+    static func main() async {
         var checks = 0
         func check(_ cond: Bool, _ msg: String) {
             if !cond { FileHandle.standardError.write(Data("FAIL: \(msg)\n".utf8)); exit(1) }
@@ -96,7 +100,7 @@ struct AnimTests {
         let catFiles = ((try? FileManager.default.contentsOfDirectory(at: catDir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension.lowercased() == "png" }
         check(catFiles.count == 10, "cat png files available for import")
-        if let imported = CustomAsset.importFiles(catFiles) {
+        if let imported = await CustomAsset.importFiles(catFiles) {
             let pack = CustomFrameStore.shared.pack(imported)
             check(pack.images.count == 10, "imported png sequence frame count")
             check(pack.delays.count == 10, "imported png sequence delays")
@@ -104,8 +108,89 @@ struct AnimTests {
         } else {
             check(false, "import png sequence")
         }
-        check(CustomAsset.importFiles([]) == nil, "import with no file fails")
-        check(CustomAsset.importFiles([URL(fileURLWithPath: "/tmp/does-not-exist.gif")]) == nil, "import of missing gif fails")
+        check(await CustomAsset.importFiles([]) == nil, "import with no file fails")
+        check(await CustomAsset.importFiles([URL(fileURLWithPath: "/tmp/does-not-exist.gif")]) == nil, "import of missing gif fails")
+
+        // --- 动图(GIF)与视频(.mov)导入：现场造样本再走真实导入链路
+        func solidImage(_ color: CGColor, size: Int) -> CGImage? {
+            guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue) else { return nil }
+            ctx.setFillColor(color)
+            ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            return ctx.makeImage()
+        }
+        func makeGIF(at url: URL, frames n: Int) -> Bool {
+            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, n, nil) else { return false }
+            for i in 0..<n {
+                guard let cg = solidImage(CGColor(red: 0.2 + 0.2 * Double(i), green: 0.5, blue: 0.9, alpha: 1), size: 8) else { continue }
+                let props: [CFString: Any] = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]]
+                CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+            }
+            return CGImageDestinationFinalize(dest)
+        }
+        func makeVideo(at url: URL, frames n: Int) -> Bool {
+            guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return false }
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: 32, AVVideoHeightKey: 32
+            ])
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+                kCVPixelBufferWidthKey as String: 32,
+                kCVPixelBufferHeightKey as String: 32
+            ])
+            guard writer.canAdd(input) else { return false }
+            writer.add(input)
+            guard writer.startWriting() else { return false }
+            writer.startSession(atSourceTime: .zero)
+            for i in 0..<n {
+                while !input.isReadyForMoreMediaData { usleep(2000) }
+                guard let pool = adaptor.pixelBufferPool else { return false }
+                var pb: CVPixelBuffer?
+                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess, let buffer = pb else { return false }
+                CVPixelBufferLockBaseAddress(buffer, [])
+                if let base = CVPixelBufferGetBaseAddress(buffer),
+                   let ctx = CGContext(data: base, width: 32, height: 32, bitsPerComponent: 8,
+                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                       space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue) {
+                    ctx.setFillColor(CGColor(red: 0.9, green: 0.3 + 0.15 * Double(i), blue: 0.2, alpha: 1))
+                    ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                adaptor.append(buffer, withPresentationTime: CMTime(seconds: Double(i) * 0.1, preferredTimescale: 600))
+            }
+            input.markAsFinished()
+            let sem = DispatchSemaphore(value: 0)
+            writer.finishWriting { sem.signal() }
+            sem.wait()
+            return writer.status == .completed
+        }
+
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("anim-assets-\(ProcessInfo.processInfo.processIdentifier)")
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let gifURL = tmpDir.appendingPathComponent("a.gif")
+        check(makeGIF(at: gifURL, frames: 3), "gif sample generated")
+        if let id = await CustomAsset.importFiles([gifURL]) {
+            let pack = CustomFrameStore.shared.pack(id)
+            check(pack.images.count == 3, "imported gif frame count")
+            check(pack.delays.count == 3, "imported gif delay count")
+            try? FileManager.default.removeItem(at: CustomAsset.dir(id))
+        } else {
+            check(false, "import gif")
+        }
+        let movURL = tmpDir.appendingPathComponent("a.mov")
+        check(makeVideo(at: movURL, frames: 3), "mov sample generated")
+        if let id = await CustomAsset.importFiles([movURL]) {
+            let pack = CustomFrameStore.shared.pack(id)
+            check(pack.images.count == 3, "imported video frame count")
+            check(pack.delays.count == 3, "imported video delay count")
+            try? FileManager.default.removeItem(at: CustomAsset.dir(id))
+        } else {
+            check(false, "import video")
+        }
+        try? FileManager.default.removeItem(at: tmpDir)
 
         print("OK: \(checks) anim checks passed")
     }

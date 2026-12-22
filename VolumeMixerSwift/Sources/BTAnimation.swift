@@ -2,6 +2,9 @@ import SwiftUI
 import AppKit
 import Foundation
 import ImageIO
+import AVFoundation
+import CoreImage
+import CoreVideo
 
 struct BTDevice: Decodable, Equatable {
     let name: String
@@ -228,30 +231,31 @@ enum CustomAsset {
         return i
     }
 
-    /// 导入：单个 GIF（按原始延时拆帧）或一组 PNG（按文件名排序）。返回素材 id。
-    static func importFiles(_ urls: [URL]) -> String? {
-        let gifs = urls.filter { $0.pathExtension.lowercased() == "gif" }
+    /// 导入：动图文件（GIF / WebP）、视频（.mov / .mp4）或一组 PNG（按文件名排序）。返回素材 id。
+    static func importFiles(_ urls: [URL]) async -> String? {
+        let animated = urls.first { ["gif", "webp"].contains($0.pathExtension.lowercased()) }
+        let video = urls.first { ["mov", "mp4", "m4v"].contains($0.pathExtension.lowercased()) }
         let pngs = urls.filter { $0.pathExtension.lowercased() == "png" }
         let id = UUID().uuidString
         let framesDir = dir(id).appendingPathComponent("frames")
         try? FileManager.default.createDirectory(at: framesDir, withIntermediateDirectories: true)
+        var frames: [NSImage] = []
         var delays: [Double] = []
 
-        if let gif = gifs.first {
-            let (frames, ds) = gifFrames(gif)
-            guard !frames.isEmpty else { return nil }
-            for (i, f) in frames.enumerated() {
-                writePNG(f, to: framesDir.appendingPathComponent(String(format: "%04d.png", i)))
-                delays.append(ds[i])
-            }
+        if let animated {
+            (frames, delays) = imageioFrames(animated)
+        } else if let video {
+            (frames, delays) = await videoFrames(video)
         } else {
-            for (i, u) in pngs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).enumerated() {
-                guard let img = NSImage(contentsOf: u) else { continue }
-                writePNG(img, to: framesDir.appendingPathComponent(String(format: "%04d.png", i)))
-                delays.append(1.0 / 8.0)
+            for u in pngs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                if let img = NSImage(contentsOf: u) { frames.append(img) }
             }
+            delays = frames.map { _ in 1.0 / 8.0 }
         }
-        guard !delays.isEmpty else { return nil }
+        guard !frames.isEmpty else { return nil }
+        for (i, f) in frames.enumerated() {
+            writePNG(f, to: framesDir.appendingPathComponent(String(format: "%04d.png", i)))
+        }
         if let data = try? JSONSerialization.data(withJSONObject: ["delays": delays]) {
             try? data.write(to: dir(id).appendingPathComponent("meta.json"))
         }
@@ -265,20 +269,68 @@ enum CustomAsset {
         try? png.write(to: url)
     }
 
-    private static func gifFrames(_ url: URL) -> ([NSImage], [Double]) {
+    /// ImageIO 能解的动图（GIF / WebP 等）：逐帧取出，延时从帧属性里读。
+    private static func imageioFrames(_ url: URL) -> ([NSImage], [Double]) {
         var frames: [NSImage] = []
         var delays: [Double] = []
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return (frames, delays) }
-        for i in 0..<CGImageSourceGetCount(src) {
+        let count = max(CGImageSourceGetCount(src), 1)
+        for i in 0..<count {
             guard let cg = CGImageSourceCreateImageAtIndex(src, i, nil) else { continue }
             frames.append(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
-            var delay = 0.1
-            if let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any],
-               let g = props[kCGImagePropertyGIFDictionary] as? [CFString: Any],
-               let d = g[kCGImagePropertyGIFUnclampedDelayTime] as? Double, d > 0 {
-                delay = min(d, 1.0)
+            let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+            delays.append(frameDelay(props))
+        }
+        return (frames, delays)
+    }
+
+    /// 帧延时：GIF / WebP 的延时键名各不一样，直接在属性字典里找 DelayTime。
+    private static func frameDelay(_ props: [CFString: Any]?, fallback: Double = 0.125) -> Double {
+        guard let props, let d = searchDelay(props, depth: 0) else { return fallback }
+        return d
+    }
+
+    private static func searchDelay(_ dict: [CFString: Any], depth: Int) -> Double? {
+        for (k, v) in dict {
+            if (k as String).lowercased().contains("delaytime"), let d = v as? Double, d > 0 {
+                return min(d, 1.0)
             }
-            delays.append(delay)
+        }
+        guard depth < 2 else { return nil }
+        for (_, v) in dict {
+            if let sub = v as? [CFString: Any], let d = searchDelay(sub, depth: depth + 1) { return d }
+        }
+        return nil
+    }
+
+    /// 视频（.mov / .mp4）：用 AVFoundation 抽帧，延时按真实时间戳。
+    private static func videoFrames(_ url: URL) async -> ([NSImage], [Double]) {
+        var frames: [NSImage] = []
+        var times: [Double] = []
+        let asset = AVURLAsset(url: url)
+        guard let track = (try? await asset.loadTracks(withMediaType: .video))?.first,
+              let reader = try? AVAssetReader(asset: asset) else { return (frames, []) }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB
+        ])
+        guard reader.canAdd(output) else { return (frames, []) }
+        reader.add(output)
+        reader.startReading()
+        let ctx = CIContext()
+        while let sample = output.copyNextSampleBuffer() {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let ci = CIImage(cvPixelBuffer: buffer)
+            guard let cg = ctx.createCGImage(ci, from: ci.extent) else { continue }
+            frames.append(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
+            times.append(pts)
+            if frames.count >= 60 { break }   // shortcut: 60 帧上限, 视频更长时应改为按时间抽稀
+        }
+        reader.cancelReading()
+        var delays: [Double] = []
+        for i in frames.indices {
+            let next = i + 1 < times.count ? times[i + 1] - times[i] : (i > 0 ? times[i] - times[i - 1] : 1.0 / 30.0)
+            delays.append(max(next, 1.0 / 60.0))
         }
         return (frames, delays)
     }

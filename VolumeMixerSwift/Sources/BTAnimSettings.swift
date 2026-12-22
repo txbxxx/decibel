@@ -192,6 +192,9 @@ struct BTAnimSettingsView: View {
                         .font(.system(size: 11))
                     }
                 }
+                Text("格式：.gif / .webp / .mov / .mp4，或多选一组 .png")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -200,15 +203,17 @@ struct BTAnimSettingsView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.png, .gif]
-        panel.message = "选择一个动效 GIF，或一次多选一组 PNG 帧（按文件名排序）"
+        panel.allowedContentTypes = [.gif, .png, .movie]
+        panel.message = "支持 GIF / WebP 动图、MOV / MP4 视频，或一次多选一组 PNG 帧（按文件名排序）"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        guard let id = CustomAsset.importFiles(panel.urls) else {
-            status = "导入失败：只支持 GIF 或 PNG"
-            return
+        Task { @MainActor in
+            guard let id = await CustomAsset.importFiles(panel.urls) else {
+                status = "导入失败：只支持 GIF / WebP / MOV / MP4 / PNG"
+                return
+            }
+            update(name) { $0.customAsset = id; $0.style = .custom }
+            status = "已导入 \(name) 的自定义动效"
         }
-        update(name) { $0.customAsset = id; $0.style = .custom }
-        status = "已导入 \(name) 的自定义动效"
     }
 
     // SwiftUI's Toggle writes back to its binding on appear, which silently overwrote saved flags; use an explicit button.
