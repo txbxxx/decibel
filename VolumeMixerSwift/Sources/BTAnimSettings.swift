@@ -203,7 +203,9 @@ struct BTAnimSettingsView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.gif, .png, .movie]
+        var types: [UTType] = [.gif, .png, .movie]
+        if let webp = UTType(filenameExtension: "webp") { types.append(webp) }
+        panel.allowedContentTypes = types
         panel.message = "支持 GIF / WebP 动图、MOV / MP4 视频，或一次多选一组 PNG 帧（按文件名排序）"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         Task { @MainActor in
