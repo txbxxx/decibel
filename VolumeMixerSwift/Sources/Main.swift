@@ -234,6 +234,23 @@ final class Store: ObservableObject {
         return outputs.first { $0.uid == app.device }?.symbolName ?? "hifispeaker.fill"
     }
 
+    func deviceEmoji(for deviceName: String) -> String? {
+        animConfig.icon(forDeviceName: deviceName)
+    }
+
+    var currentOutputEmoji: String? { deviceEmoji(for: output) }
+
+    func outputEmoji(for app: AppItem) -> String? {
+        if app.device.isEmpty { return currentOutputEmoji }
+        guard let d = outputs.first(where: { $0.uid == app.device }) else { return nil }
+        return deviceEmoji(for: d.name)
+    }
+
+    // 输出菜单里每项前面给个能区分的图标：自定义 emoji 优先，否则按类型默认 🎧 / 🔊。
+    func menuIcon(for d: OutputDevice) -> String {
+        deviceEmoji(for: d.name) ?? (d.kind == "headphones" ? "🎧" : "🔊")
+    }
+
     func refreshOutputs() {
         guard let c = vm_outputs_json() else { return }
         defer { vm_free(c) }
@@ -378,12 +395,18 @@ struct PanelView: View {
                     if store.showOutputs { store.refreshOutputs() }
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: store.currentOutputSymbol)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 30, height: 30)
-                            .background(Color.accentColor.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Group {
+                            if let e = store.currentOutputEmoji {
+                                Text(e).font(.system(size: 17))
+                            } else {
+                                Image(systemName: store.currentOutputSymbol)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .frame(width: 30, height: 30)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(store.output)
                                 .font(.system(size: 12.5, weight: .semibold))
@@ -412,6 +435,14 @@ struct PanelView: View {
                                 store.setOutput(d.uid)
                             } label: {
                                 HStack(spacing: 8) {
+                                    if let e = store.deviceEmoji(for: d.name) {
+                                        Text(e).font(.system(size: 13)).frame(width: 18)
+                                    } else {
+                                        Image(systemName: d.symbolName)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 18)
+                                    }
                                     Text(d.name)
                                         .font(.system(size: 12))
                                         .foregroundStyle(.primary)
@@ -607,14 +638,24 @@ struct AppRow: View {
                         }
                         ForEach(store.outputs) { d in
                             Button { store.setAppDevice(app.pid, d.uid) } label: {
-                                if app.device == d.uid { Label(d.name, systemImage: "checkmark") } else { Text(d.name) }
+                                if app.device == d.uid {
+                                    Label("\(store.menuIcon(for: d)) \(d.name)", systemImage: "checkmark")
+                                } else {
+                                    Text("\(store.menuIcon(for: d)) \(d.name)")
+                                }
                             }
                         }
                     } label: {
-                        Image(systemName: store.outputSymbol(for: app))
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
+                        Group {
+                            if let e = store.outputEmoji(for: app) {
+                                Text(e).font(.system(size: 14))
+                            } else {
+                                Image(systemName: store.outputSymbol(for: app))
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                        }
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)

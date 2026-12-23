@@ -6,11 +6,58 @@ import AVFoundation
 import CoreImage
 import CoreVideo
 import UniformTypeIdentifiers
+import CoreText
 
 struct BTDevice: Decodable, Equatable {
     let name: String
     let type: String
     let battery: Int
+}
+
+// 系统原生 emoji 目录：从 Apple Color Emoji 字体里枚举，供图标选择器使用。
+enum EmojiCatalog {
+    static let all: [String] = {
+        let font = CTFontCreateWithName("AppleColorEmoji" as CFString, 24, nil)
+        let charset = CTFontCopyCharacterSet(font) as CharacterSet
+        var items: [(Int, UInt32, String)] = []
+        for plane in 0...16 {
+            let start = UInt32(plane) << 16
+            for v in start...(start + 0xFFFF) {
+                guard let s = Unicode.Scalar(v), charset.contains(s) else { continue }
+                guard s.properties.isEmoji, !s.isASCII else { continue }
+                if (0x1F3FB...0x1F3FF).contains(v) || (0x1F1E6...0x1F1FF).contains(v) { continue }
+                let text = s.properties.isEmojiPresentation ? String(s) : String(s) + "\u{FE0F}"
+                items.append((priority(v), v, text))
+            }
+        }
+        return items.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }.map { $0.2 }
+    }()
+
+    static func search(_ query: String) -> [String] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter { e in
+            guard let s = e.unicodeScalars.first else { return false }
+            return (s.properties.name ?? "").lowercased().contains(q)
+        }
+    }
+
+    // 声音/设备相关的 emoji 排最前（这个选择器主要用来区分耳机），其余按表情→动物→自然→…排。
+    private static func priority(_ v: UInt32) -> Int {
+        switch v {
+        case 0x1F3A7, 0x1F3B5...0x1F3B9, 0x1F3BC, 0x1F3A4, 0x1F4FB...0x1F4FE, 0x1F508...0x1F50A,
+             0x1F3A7...0x1F3A7, 0x1F399...0x1F399, 0x1F3F9, 0x1F4BB, 0x1F5A5, 0x1F4F1, 0x1F4DF, 0x231A:
+            return -1
+        case 0x1F600...0x1F64F, 0x1F910...0x1F92F, 0x1F970...0x1F97F, 0x2639...0x263A: return 0
+        case 0x1F400...0x1F43F, 0x1F980...0x1F9AE: return 1
+        case 0x1F300...0x1F32C, 0x2600...0x26FF: return 2
+        case 0x1F32D...0x1F37F, 0x1F950...0x1F96F: return 3
+        case 0x1F3E0...0x1F3F0, 0x1F680...0x1F6FF: return 5
+        case 0x1F3A0...0x1F3DF: return 4
+        case 0x1F4A0...0x1F4FF, 0x1F50A...0x1F5FF: return 6
+        default: return 7
+        }
+    }
 }
 
 enum BTAnimStyle: String, Codable, CaseIterable {
@@ -53,6 +100,19 @@ struct BTAnimConfig: Codable, Equatable {
         guard !name.isEmpty, !known.contains(name) else { return false }
         known.append(name)
         return true
+    }
+
+    // 输出设备名可能和蓝牙设备名有大小写/后缀差异（如 "… 立体声"），先精确匹配，再按最长前缀匹配。
+    func icon(forDeviceName name: String) -> String? {
+        let lower = name.lowercased()
+        let withIcons = devices.compactMap { key, cfg -> (String, String)? in
+            guard let i = cfg.icon, !i.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return (key.lowercased(), i)
+        }
+        if let hit = withIcons.first(where: { $0.0 == lower }) { return hit.1 }
+        return withIcons
+            .sorted { $0.0.count > $1.0.count }
+            .first { !$0.0.isEmpty && (lower.hasPrefix($0.0) || $0.0.hasPrefix(lower)) }?.1
     }
 }
 
@@ -465,9 +525,14 @@ struct BTConnectAnimationView: View {
                     .clipped()
                 VStack(alignment: .leading, spacing: 3) {
                     if config.showName {
-                        Text(device.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            if config.style != .symbol, let ic = config.icon, !ic.isEmpty {
+                                Text(ic).font(.system(size: 13))
+                            }
+                            Text(device.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                        }
                     }
                     if config.showType || (config.showBattery && device.battery >= 0) {
                         Text(subtitle)

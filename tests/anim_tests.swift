@@ -40,6 +40,30 @@ struct AnimTests {
         check(noIcon.resolvedIcon(forType: "蓝牙音箱") == "🔊", "blank icon falls back to default")
         noIcon.icon = "🐱"
         check(noIcon.resolvedIcon(forType: "蓝牙耳机") == "🐱", "custom icon wins")
+
+        // --- 原生 emoji 目录
+        check(EmojiCatalog.all.count > 800, "emoji catalog size")
+        check(EmojiCatalog.all.contains("🎧") && EmojiCatalog.all.contains("🐱"), "emoji catalog contains common emoji")
+        check(Set(EmojiCatalog.all).count == EmojiCatalog.all.count, "emoji catalog is unique")
+        check(EmojiCatalog.search("cat").contains("🐱"), "emoji search by name")
+        let head = Set(EmojiCatalog.all.prefix(20))
+        check(head.contains("🎧") && head.contains("🎵"), "audio emoji come first")
+        check(EmojiCatalog.search("").count == EmojiCatalog.all.count, "empty emoji search returns all")
+
+        // --- 输出设备名到自定义图标的匹配
+        var iconCfg = BTAnimConfig()
+        var ic1 = BTDeviceConfig()
+        ic1.icon = "🎧"
+        iconCfg.devices["YUANDAO OriG in"] = ic1
+        check(iconCfg.icon(forDeviceName: "YUANDAO OriG in") == "🎧", "icon exact match")
+        check(iconCfg.icon(forDeviceName: "yuandao orig in") == "🎧", "icon case-insensitive match")
+        check(iconCfg.icon(forDeviceName: "YUANDAO OriG in 立体声") == "🎧", "icon prefix match")
+        check(iconCfg.icon(forDeviceName: "Other") == nil, "icon unrelated device nil")
+        var blankCfg = BTAnimConfig()
+        var ic2 = BTDeviceConfig()
+        ic2.icon = "  "
+        blankCfg.devices["X"] = ic2
+        check(blankCfg.icon(forDeviceName: "X") == nil, "blank icon ignored")
         check(custom.config(for: "Yuandao").showBattery == false, "per-device flags")
         check(custom.config(for: "Yuandao").holdSeconds == 4, "per-device hold")
         check(custom.config(for: "other") == def, "other device unaffected")

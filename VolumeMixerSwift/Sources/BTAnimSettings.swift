@@ -20,6 +20,38 @@ struct StylePreview: View {
     }
 }
 
+// 原生 emoji 网格选择器（数据来自系统 Apple Color Emoji 字体）。
+struct EmojiPickerPopover: View {
+    let onPick: (String) -> Void
+    @State private var query = ""
+    private let columns = Array(repeating: GridItem(.fixed(28), spacing: 2), count: 9)
+
+    var body: some View {
+        VStack(spacing: 6) {
+            TextField("搜索 emoji（英文名，如 cat）", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 2) {
+                    ForEach(EmojiCatalog.search(query), id: \.self) { e in
+                        Button {
+                            onPick(e)
+                        } label: {
+                            Text(e)
+                                .font(.system(size: 20))
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(10)
+        .frame(width: 292, height: 292)
+    }
+}
+
 // Pick a remembered device on the left, then configure its connection animation on the right.
 struct BTAnimSettingsView: View {
     @ObservedObject var store: Store
@@ -28,6 +60,7 @@ struct BTAnimSettingsView: View {
     @State private var newName: String = ""
     @State private var status: String = ""
     @State private var previewStart = Date()
+    @State private var showEmojiPicker = false
 
     init(store: Store) {
         self.store = store
@@ -250,12 +283,31 @@ struct BTAnimSettingsView: View {
         store.btDevices.first { $0.name == name }?.type ?? "蓝牙耳机"
     }
 
-    // 每个设备一个 emoji/短文字图标；「图标脉冲」样式会用它（留空则按设备类型默认 🎧 / 🔊）。
+    // 每个设备一个 emoji/短文字图标；点击图标或选择器直接挑系统原生 emoji。
     private func iconRow(name: String, type: String) -> some View {
         let defaultIcon = BTDeviceConfig.defaultIcon(forType: type)
+        let shown = config.devices[name]?.icon ?? defaultIcon
         return HStack(spacing: 6) {
             Text("图标").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            TextField(defaultIcon, text: Binding(
+            Button {
+                showEmojiPicker = true
+            } label: {
+                Text(shown)
+                    .font(.system(size: 17))
+                    .frame(width: 34, height: 26)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.18)))
+            }
+            .buttonStyle(.plain)
+            .help("从 emoji 选择器里挑一个图标")
+            .popover(isPresented: $showEmojiPicker, arrowEdge: .bottom) {
+                EmojiPickerPopover { e in
+                    update(name) { $0.icon = e }
+                    previewStart = Date()
+                    showEmojiPicker = false
+                }
+            }
+            TextField("粘贴", text: Binding(
                 get: { config.devices[name]?.icon ?? "" },
                 set: { v in
                     let t = String(v.prefix(4))
@@ -263,19 +315,9 @@ struct BTAnimSettingsView: View {
                 }
             ))
             .textFieldStyle(.roundedBorder)
-            .font(.system(size: 13))
-            .frame(width: 52)
-            .help("填一个 emoji 或最多 4 个字；留空用默认 \(defaultIcon)")
-            ForEach(["🎧", "🔊", "🎵", "🐱", "🐶"], id: \.self) { e in
-                Button(e) {
-                    update(name) { $0.icon = e }
-                    previewStart = Date()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 15))
-                .frame(width: 22, height: 24)
-                .help("用 \(e) 作为图标")
-            }
+            .font(.system(size: 12))
+            .frame(width: 56)
+            .help("也可以直接粘贴 emoji 或输入短文字（组合 emoji、国旗等）")
             Button("默认") {
                 update(name) { $0.icon = nil }
                 previewStart = Date()
