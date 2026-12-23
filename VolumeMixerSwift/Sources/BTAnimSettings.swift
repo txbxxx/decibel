@@ -307,17 +307,6 @@ struct BTAnimSettingsView: View {
                     showEmojiPicker = false
                 }
             }
-            TextField("粘贴", text: Binding(
-                get: { config.devices[name]?.icon ?? "" },
-                set: { v in
-                    let t = String(v.prefix(4))
-                    update(name) { $0.icon = t.isEmpty ? nil : t }
-                }
-            ))
-            .textFieldStyle(.roundedBorder)
-            .font(.system(size: 12))
-            .frame(width: 56)
-            .help("也可以直接粘贴 emoji 或输入短文字（组合 emoji、国旗等）")
             Button("默认") {
                 update(name) { $0.icon = nil }
                 previewStart = Date()
